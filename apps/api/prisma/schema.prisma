@@ -1,0 +1,246 @@
+// FinSight SME: core ledger schema (Phase 0/1).
+//
+// Integrity rules are enforced by the database, not only the application.
+// See prisma/migrations/*_ledger_integrity/migration.sql and docs/adr/0002-double-entry-ledger.md.
+//   * Money is NUMERIC(19,4); never floating point.
+//   * Every tenant-owned row carries business_id; composite foreign keys stop
+//     a journal line from referencing another tenant's account or entry.
+//   * Posted journal entries must balance and are immutable (reversal only).
+//   * Audit logs are append-only.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  OWNER
+  ACCOUNTANT
+  STAFF
+  VIEWER
+}
+
+enum BusinessType {
+  GENERAL
+  RETAIL
+  SERVICES
+  RESTAURANT
+  DISTRIBUTION
+}
+
+enum AccountType {
+  ASSET
+  LIABILITY
+  EQUITY
+  REVENUE
+  EXPENSE
+}
+
+enum JournalEntryStatus {
+  DRAFT
+  POSTED
+}
+
+// ---------------------------------------------------------------------------
+// Identity and tenancy
+// ---------------------------------------------------------------------------
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  /// Stored lower-cased by the application.
+  email        String   @unique
+  passwordHash String   @map("password_hash")
+  fullName     String   @map("full_name")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  memberships BusinessMember[]
+  sessions    Session[]
+
+  @@map("users")
+}
+
+/// Refresh-token sessions. Only a hash of the token is stored; rotation revokes the old row.
+model Session {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash")
+  userAgent String?   @map("user_agent")
+  ip        String?
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(6)
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(6)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model Business {
+  id                   String       @id @default(uuid()) @db.Uuid
+  name                 String
+  type                 BusinessType @default(GENERAL)
+  baseCurrency         String       @default("LKR") @map("base_currency") @db.Char(3)
+  /// 1-12. The Sri Lankan tax year starts in April.
+  fiscalYearStartMonth Int          @default(4) @map("fiscal_year_start_month") @db.SmallInt
+  timezone             String       @default("Asia/Colombo")
+  registrationNo       String?      @map("registration_no")
+  vatNo                String?      @map("vat_no")
+  createdAt            DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  members         BusinessMember[]
+  accounts        Account[]
+  journalEntries  JournalEntry[]
+  journalLines    JournalLine[]
+  auditLogs       AuditLog[]
+  idempotencyKeys IdempotencyKey[]
+
+  @@map("businesses")
+}
+
+model BusinessMember {
+  id         String   @id @default(uuid()) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  userId     String   @map("user_id") @db.Uuid
+  role       Role
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, userId])
+  @@index([userId])
+  @@map("business_members")
+}
+
+// ---------------------------------------------------------------------------
+// Double-entry ledger
+// ---------------------------------------------------------------------------
+
+/// Chart of accounts.
+model Account {
+  id          String      @id @default(uuid()) @db.Uuid
+  businessId  String      @map("business_id") @db.Uuid
+  /// Human-facing account code, e.g. "1100" (Bank), "4000" (Sales).
+  code        String
+  name        String
+  type        AccountType
+  /// Finer classification used by reports, e.g. "CASH", "BANK", "AR", "AP", "VAT_PAYABLE".
+  subtype     String?
+  parentId    String?     @map("parent_id") @db.Uuid
+  /// System accounts (AR, AP, VAT...) are referenced by posting rules and cannot be archived.
+  isSystem    Boolean     @default(false) @map("is_system")
+  isActive    Boolean     @default(true) @map("is_active")
+  description String?
+  createdAt   DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  business Business      @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  /// Same-tenant is enforced by trigger (see ledger_integrity migration).
+  parent   Account?      @relation("AccountTree", fields: [parentId], references: [id], onDelete: Restrict)
+  children Account[]     @relation("AccountTree")
+  lines    JournalLine[]
+
+  @@unique([businessId, code])
+  /// Target for tenant-safe composite foreign keys.
+  @@unique([id, businessId])
+  @@index([businessId, type])
+  @@map("accounts")
+}
+
+model JournalEntry {
+  id              String             @id @default(uuid()) @db.Uuid
+  businessId      String             @map("business_id") @db.Uuid
+  /// Accounting date (not the timestamp the row was created).
+  date            DateTime           @db.Date
+  memo            String?
+  currency        String             @default("LKR") @db.Char(3)
+  status          JournalEntryStatus @default(DRAFT)
+  postedAt        DateTime?          @map("posted_at") @db.Timestamptz(6)
+  /// Origin of the entry, e.g. "INVOICE", "PAYMENT", "EXPENSE", "MANUAL", "REVERSAL".
+  sourceType      String             @default("MANUAL") @map("source_type")
+  sourceId        String?            @map("source_id") @db.Uuid
+  /// Set on a reversal entry; points to the entry it cancels. An entry can be reversed at most once.
+  reversesEntryId String?            @unique @map("reverses_entry_id") @db.Uuid
+  createdById     String?            @map("created_by_id") @db.Uuid
+  createdAt       DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business   Business      @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  /// Same-tenant is enforced by trigger (Prisma cannot express a nullable composite 1:1 FK).
+  reverses   JournalEntry? @relation("Reversal", fields: [reversesEntryId], references: [id], onDelete: Restrict)
+  reversedBy JournalEntry? @relation("Reversal")
+  lines      JournalLine[]
+
+  @@unique([id, businessId])
+  @@index([businessId, date])
+  @@index([businessId, sourceType, sourceId])
+  @@map("journal_entries")
+}
+
+model JournalLine {
+  id          String  @id @default(uuid()) @db.Uuid
+  businessId  String  @map("business_id") @db.Uuid
+  entryId     String  @map("entry_id") @db.Uuid
+  accountId   String  @map("account_id") @db.Uuid
+  lineNo      Int     @map("line_no") @db.SmallInt
+  /// Exactly one of debit/credit is > 0 (CHECK constraint).
+  debit       Decimal @default(0) @db.Decimal(19, 4)
+  credit      Decimal @default(0) @db.Decimal(19, 4)
+  description String?
+
+  business Business     @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  entry    JournalEntry @relation(fields: [entryId, businessId], references: [id, businessId], onDelete: Cascade)
+  account  Account      @relation(fields: [accountId, businessId], references: [id, businessId], onDelete: Restrict)
+
+  @@unique([entryId, lineNo])
+  @@index([businessId, accountId])
+  @@map("journal_lines")
+}
+
+// ---------------------------------------------------------------------------
+// Cross-cutting
+// ---------------------------------------------------------------------------
+
+/// Append-only (UPDATE/DELETE blocked by trigger). Written in the same transaction as the change it records.
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  businessId String?  @map("business_id") @db.Uuid
+  actorId    String?  @map("actor_id") @db.Uuid
+  /// e.g. "journal_entry.posted", "invoice.created", "member.role_changed"
+  action     String
+  entityType String   @map("entity_type")
+  entityId   String?  @map("entity_id")
+  before     Json?
+  after      Json?
+  ip         String?
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business Business? @relation(fields: [businessId], references: [id], onDelete: Restrict)
+
+  @@index([businessId, createdAt])
+  @@index([entityType, entityId])
+  @@map("audit_logs")
+}
+
+/// Makes mutating requests (payments, posting) safe to retry with an Idempotency-Key header.
+model IdempotencyKey {
+  id             String   @id @default(uuid()) @db.Uuid
+  businessId     String   @map("business_id") @db.Uuid
+  key            String
+  /// SHA-256 of the request; reusing a key with a different payload is rejected.
+  requestHash    String   @map("request_hash")
+  responseStatus Int?     @map("response_status")
+  responseBody   Json?    @map("response_body")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, key])
+  @@map("idempotency_keys")
+}
