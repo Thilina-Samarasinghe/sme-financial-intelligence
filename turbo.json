@@ -5,6 +5,8 @@
     "dev": { "dependsOn": ["^build"], "cache": false, "persistent": true },
     "lint": { "dependsOn": ["^build"] },
     "typecheck": { "dependsOn": ["^build"] },
+    "@finsight/web#typecheck": { "dependsOn": ["^build", "build"] },
+    "@finsight/web#lint": { "dependsOn": ["^build", "build"] },
     "test": { "dependsOn": ["^build"] }
   }
 }

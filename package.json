@@ -15,6 +15,7 @@
     "format:check": "prettier --check .",
     "db:migrate": "pnpm --filter @finsight/api prisma:migrate",
     "db:deploy": "pnpm --filter @finsight/api prisma:deploy",
+    "ports:check": "node scripts/check-ports.mjs",
     "infra:up": "docker compose -f infrastructure/docker-compose.yml up -d",
     "infra:down": "docker compose -f infrastructure/docker-compose.yml down",
     "infra:ps": "docker compose -f infrastructure/docker-compose.yml ps",

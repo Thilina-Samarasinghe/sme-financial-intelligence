@@ -3,15 +3,21 @@ import { z } from 'zod';
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   API_PORT: z.coerce.number().int().positive().default(4000),
-  DATABASE_URL: z.string().url(),
-  REDIS_URL: z.string().url().default('redis://localhost:6379'),
-  WEB_ORIGIN: z.string().url().default('http://localhost:3000'),
-  INTELLIGENCE_URL: z.string().url().default('http://localhost:8000'),
+  DATABASE_URL: z.url(),
+  REDIS_URL: z.url().default('redis://localhost:6380'),
+  WEB_ORIGIN: z.url().default('http://localhost:3100'),
+  INTELLIGENCE_URL: z.url().default('http://localhost:8000'),
   JWT_ACCESS_SECRET: z.string().min(32),
-  JWT_REFRESH_SECRET: z.string().min(32),
+  /** Access tokens are short-lived; the refresh cookie renews them. */
+  ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(900),
+  REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(30),
+  /** Global per-IP request limit. Auth endpoints have their own stricter limits. */
+  RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(10).default(300),
 });
 
 export type Env = z.infer<typeof envSchema>;
+
+export const ENV = Symbol('ENV');
 
 /** Fail fast on startup with a readable message if configuration is invalid. */
 export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {

@@ -10,7 +10,9 @@ _Built on a double-entry ledger where the database itself enforces accounting in
 
 </div>
 
-> **Project status:** Phase 0 (foundation) is complete. Phase 1 (ledger core) is next.
+> **Project status:** Phase 1 (ledger core) is complete: authentication, multi-tenant RBAC,
+> chart of accounts, double-entry posting, reversals, trial balance, idempotency, audit log and
+> synthetic demo data. Phase 2 (invoicing and payments) is next.
 > The [roadmap](#18-roadmap) shows what is built and what is planned. Items marked ✅ exist in the
 > code today; items marked 🗓️ are planned.
 
@@ -136,16 +138,20 @@ added later without a schema rewrite.
 
 ### Platform features
 
-| Feature                                                     | Status                                  |
-| ----------------------------------------------------------- | --------------------------------------- |
-| Double-entry ledger with integrity enforced by the database | ✅ schema and rules · 🗓️ PostingService |
-| Exact decimal `Money` type (no floating point)              | ✅                                      |
-| Multi-tenant data model with cross-tenant protection        | ✅ schema · 🗓️ API enforcement          |
-| Append-only audit log                                       | ✅ schema · 🗓️ writers                  |
-| Idempotency keys for payments                               | ✅ schema · 🗓️ middleware               |
-| Health and readiness endpoints                              | ✅                                      |
-| OpenAPI / Swagger documentation                             | ✅                                      |
-| Authentication and role-based access                        | 🗓️ Phase 1                              |
+| Feature                                                                                 | Status |
+| --------------------------------------------------------------------------------------- | ------ |
+| Double-entry ledger with integrity enforced by the database                             | ✅     |
+| `PostingService`: validated, atomic posting; reversals; trial balance                   | ✅     |
+| Exact decimal `Money` type (no floating point)                                          | ✅     |
+| Authentication: argon2id, short-lived JWT, rotating refresh cookie with reuse detection | ✅     |
+| Multi-tenant RBAC: OWNER / ACCOUNTANT / STAFF / VIEWER, guard that fails closed         | ✅     |
+| Business onboarding with a Sri Lankan chart of accounts per business type               | ✅     |
+| Member management (add, change role, remove, last-owner protection)                     | ✅     |
+| Append-only audit log, written in the same transaction as each change                   | ✅     |
+| `Idempotency-Key` support on posting endpoints                                          | ✅     |
+| Rate limiting (global and stricter on auth)                                             | ✅     |
+| Synthetic demo data generator (café and retail profiles, labelled anomalies)            | ✅     |
+| Health and readiness endpoints · OpenAPI / Swagger (request bodies generated from Zod)  | ✅     |
 
 ## 4. Architecture
 
@@ -212,20 +218,21 @@ sequenceDiagram
 
 ## 5. Technology stack
 
-| Layer          | Technology                                               | Version          |
-| -------------- | -------------------------------------------------------- | ---------------- |
-| Frontend       | Next.js (App Router), React, TypeScript                  | 15.5, 19.1, 5.9  |
-| UI             | Tailwind CSS · shadcn/ui 🗓️ · Recharts 🗓️                | 4.3              |
-| Core backend   | NestJS, Prisma ORM                                       | 11, 6.19         |
-| Database       | PostgreSQL                                               | 17               |
-| Cache and jobs | Redis · BullMQ 🗓️                                        | 7                |
-| Intelligence   | Python, FastAPI, Pydantic                                | 3.12             |
-| Data and ML 🗓️ | pandas, NumPy, scikit-learn, statsmodels, XGBoost        | —                |
-| Shared code    | `@finsight/shared`: `Money` on decimal.js, Zod 4 schemas | —                |
-| Monorepo       | pnpm workspaces, Turborepo, uv (Python)                  | pnpm 10, turbo 2 |
-| Testing        | Vitest, Jest + Supertest, PGlite, Pytest · Playwright 🗓️ | —                |
-| Quality        | TypeScript strict, Prettier, Ruff, mypy (strict)         | —                |
-| Infrastructure | Docker Compose, GitHub Actions                           | —                |
+| Layer          | Technology                                                           | Version          |
+| -------------- | -------------------------------------------------------------------- | ---------------- |
+| Frontend       | Next.js (App Router), React, TypeScript                              | 15.5, 19.1, 5.9  |
+| UI             | Tailwind CSS · shadcn/ui 🗓️ · Recharts 🗓️                            | 4.3              |
+| Core backend   | NestJS, Prisma ORM                                                   | 11, 6.19         |
+| Database       | PostgreSQL (PGlite in tests and as a no-Docker fallback)             | 17 / 18          |
+| Auth           | `@nestjs/jwt`, `@node-rs/argon2`, `@nestjs/throttler`                | —                |
+| Cache and jobs | Redis · BullMQ 🗓️                                                    | 7                |
+| Intelligence   | Python, FastAPI, Pydantic                                            | 3.12             |
+| Data and ML 🗓️ | pandas, NumPy, scikit-learn, statsmodels, XGBoost                    | —                |
+| Shared code    | `@finsight/shared`: `Money` on decimal.js, Zod 4 schemas             | —                |
+| Monorepo       | pnpm workspaces, Turborepo, uv (Python)                              | pnpm 10, turbo 2 |
+| Testing        | Vitest, Jest + Supertest, PGlite, fast-check, Pytest · Playwright 🗓️ | —                |
+| Quality        | TypeScript strict, Prettier, Ruff, mypy (strict)                     | —                |
+| Infrastructure | Docker Compose, GitHub Actions                                       | —                |
 
 ## 6. Financial engineering
 
@@ -234,7 +241,25 @@ These are the rules that make FinSight trustworthy. They matter more than any AI
 ### 6.1 Double-entry posting
 
 Every business event becomes a **balanced journal entry**, created through a single
-`PostingService` (Phase 1). Reports are queries over `journal_lines`; no other table stores balances.
+`PostingService` ✅ (`apps/api/src/ledger/posting.service.ts`). Reports are queries over
+`journal_lines`; no other table stores balances.
+
+Before writing anything, `PostingService` validates the entry and returns a clear `422` if any
+check fails:
+
+| Check                                                   | Error code                                               |
+| ------------------------------------------------------- | -------------------------------------------------------- |
+| Total debits = total credits > 0                        | `UNBALANCED_ENTRY`                                       |
+| Amounts at most at the currency's minor units           | `INVALID_PRECISION`                                      |
+| Entry currency = business base currency                 | `CURRENCY_MISMATCH`                                      |
+| Every account exists **in this business**               | `INVALID_ACCOUNT`                                        |
+| Every account is active                                 | `INACTIVE_ACCOUNT`                                       |
+| Reversal: posted, not already reversed, date ≥ original | `ENTRY_NOT_POSTED` / `ALREADY_REVERSED` / `INVALID_DATE` |
+
+It then writes the entry, its lines, the post and an audit record in **one transaction**. The
+database re-checks every rule (6.2). A bug in the service can therefore cause an error, but never
+a corrupt ledger. Other modules (invoices, payments) will call `post(actor, input, tx)` inside
+their own transactions.
 
 | Business event                             | Debit                                                  | Credit                             |
 | ------------------------------------------ | ------------------------------------------------------ | ---------------------------------- |
@@ -278,16 +303,55 @@ is rolled back at commit.
 - APIs exchange amounts as **decimal strings** (`"1250.00"`), never JSON numbers.
 - Every amount is stored with an explicit ISO 4217 currency code. The default is `LKR`.
 
-### 6.4 Idempotency 🗓️ (schema ✅)
+### 6.4 Idempotency ✅
 
-Endpoints that change money (payments, posting) accept an `Idempotency-Key` header. The first
-response is stored in `idempotency_keys` under a unique `(business_id, key)`. A retry returns the
-stored response. Reusing a key with a different payload returns `422`.
+Posting and reversal endpoints accept an `Idempotency-Key` header (8–255 printable characters).
+Payments will use it too in Phase 2.
 
-### 6.5 Audit trail 🗓️ (schema ✅)
+| Situation                              | Result                                                             |
+| -------------------------------------- | ------------------------------------------------------------------ |
+| First request                          | Claims the key, runs, stores status and body in `idempotency_keys` |
+| Retry with the same key and body       | Stored response replayed, header `Idempotent-Replayed: true`       |
+| Same key, different body               | `422 IDEMPOTENCY_KEY_REUSED`                                       |
+| Retry while the first is still running | `409 IDEMPOTENCY_IN_PROGRESS`                                      |
+| First request failed                   | Claim released, so a corrected retry can succeed                   |
 
-Every financial change writes an `audit_logs` row (actor, action, entity, before/after JSON, IP)
-**in the same transaction** as the change. The table is append-only.
+Bodies are compared by a SHA-256 of method, path and key-sorted JSON.
+
+### 6.5 Audit trail ✅
+
+Every change writes an `audit_logs` row (actor, action, entity, before/after JSON, IP) **in the
+same transaction** as the change, so the log can never disagree with the data. The table is
+append-only (trigger `LG006`).
+
+Actions recorded so far: `user.registered`, `session.reuse_detected`, `business.created`,
+`business.updated`, `member.added`, `member.role_changed`, `member.removed`, `account.created`,
+`account.updated`, `journal_entry.posted`, `journal_entry.reversed`.
+
+### 6.6 Chart of accounts ✅
+
+New businesses get a Sri Lankan chart of accounts (`apps/api/src/accounts/chart-templates.ts`),
+numbered by type: `1xxx` assets, `2xxx` liabilities, `3xxx` equity, `4xxx` revenue, `5xxx` cost
+of sales, `6xxx` operating expenses.
+
+- **Base (all businesses, 44 accounts; 47–49 with type extras):** Cash, Bank, Accounts Receivable/Payable, Inventory,
+  Input VAT, VAT Payable, SSCL Payable, EPF/ETF Payable, APIT Payable, Owner's Capital, Retained
+  Earnings, Opening Balance Equity, Sales, Cost of Goods Sold, salaries, EPF employer 12%, ETF 3%,
+  rent, CEB electricity, water, telephone, transport, and more.
+- **Extras by type:**
+
+  | Type         | Extra accounts                                                                            |
+  | ------------ | ----------------------------------------------------------------------------------------- |
+  | RETAIL       | Packaging, card fees, shrinkage                                                           |
+  | RESTAURANT   | Food and beverage cost, cooking gas, kitchen supplies, card fees, delivery-app commission |
+  | SERVICES     | Unbilled WIP, customer advances, software subscriptions, subcontractors                   |
+  | DISTRIBUTION | Goods in transit, freight, vehicle maintenance, warehouse                                 |
+
+- **System accounts** (Cash, Bank, AR, AP, VAT, Sales, COGS, equity) are used by posting rules
+  and cannot be deactivated (`SYSTEM_ACCOUNT`).
+- An account's code and type cannot be changed after creation. Parent accounts must be the same
+  type, and the hierarchy cannot contain a cycle.
+- Tax **rates** are deliberately not stored here. They become configurable `tax_codes` in Phase 2.
 
 ## 7. Data model
 
@@ -428,12 +492,44 @@ Applies adjustments (for example _sales −20%_, _+1 employee at LKR 80,000 + EP
 _LKR 500,000 inventory purchase in week 3_) to the forecast engine's inputs, then compares the
 projected cash with the baseline. Deterministic and fully unit-tested.
 
-### 8.6 Synthetic data 🗓️ (Phase 1)
+### 8.6 Synthetic data ✅
 
-A Python generator in `datasets/synthetic/` produces 2–3 years of realistic history for demo
-businesses (a café and a retail shop), including seasonality, Avurudu, Vesak and December peaks,
-slow-paying customers, recurring bills and **deliberately planted anomalies**. It posts through the
-API, so all demo data is real ledger data.
+[`datasets/synthetic/generate.py`](datasets/synthetic/generate.py) is a self-contained uv script.
+It generates realistic history for demo businesses and **posts it through the API**, so every demo
+number is real, balanced ledger data.
+
+| Profile  | Business               | Character                                                          |
+| -------- | ---------------------- | ------------------------------------------------------------------ |
+| `cafe`   | Lanka Brew Cafe (Demo) | Restaurant; ~LKR 48k weekday sales, strong weekends, 33% food cost |
+| `retail` | Kandy Mini Mart (Demo) | Retail; ~LKR 95k daily sales, 72% cost of goods                    |
+
+**What it models:**
+
+- Daily cash and card sales with noise and growth.
+- Avurudu (busy before, near-closed on 13–15 April), Vesak week and the December season.
+- Stock purchases, weekly cash deposits, rent, CEB electricity (higher in hot months), water and
+  broadband.
+- Payroll with **EPF 8% + 12% and ETF 3%**, remitted the following month, plus card fees,
+  transport and ads.
+
+**Planted anomalies**, labelled for evaluating the engines: `utility_spike` (3.8× the usual
+electricity bill), `duplicate_payment` (rent paid twice), `large_one_off` (equipment repair) and
+`sales_drop` (a power-cut day).
+
+```powershell
+uv run datasets/synthetic/generate.py --profile cafe          # 24 months, about 1,330 entries
+uv run datasets/synthetic/generate.py --profile retail --months 18 --seed 7
+uv run datasets/synthetic/generate.py --profile cafe --dry-run  # files only, no API calls
+```
+
+Outputs go to `datasets/synthetic/out/` (git-ignored):
+
+- `<profile>-transactions.csv`: every posted line
+- `<profile>-anomalies.csv`: ground-truth labels
+
+The script is **idempotent**: each entry has a deterministic `Idempotency-Key`, so a re-run never
+duplicates data. It refreshes expired tokens and honours `429 Retry-After`. Demo login:
+`demo@finsight.lk` / `demo-password-123`.
 
 ## 9. Sri Lanka localisation
 
@@ -454,17 +550,30 @@ API, so all demo data is real ledger data.
 
 - Every tenant-owned row has a `business_id`. ✅
 - Composite foreign keys stop cross-tenant references at the database level. ✅
-- A Prisma client extension will inject `business_id` into every query. 🗓️
-- Stretch goal: Postgres row-level security (RLS) as a second layer. 🗓️
+- `BusinessAccessGuard` handles every `/businesses/:businessId/...` route ✅
+  ([ADR 0004](docs/adr/0004-authentication-and-tenancy.md)):
+  - **Non-members get 404**, not 403, so business IDs cannot be probed.
+  - It checks the route's `@RequirePermission(...)` against the role.
+  - It **fails closed**: a business route without a declared permission is refused.
+- Services take `businessId` only from the guard, never from the request body. ✅
+- Stretch goal: Postgres row-level security (RLS) as a third layer. 🗓️
 
-### Authentication 🗓️ (Phase 1)
+### Authentication ✅
 
-- Passwords hashed with argon2id
-- Short-lived JWT access token, plus a rotating refresh token in an `httpOnly`, `Secure`, `SameSite` cookie
-- Only token **hashes** stored (`sessions`); reuse of a rotated token revokes the session
-- Rate limiting on authentication endpoints
+| Aspect          | Implementation                                                                                                            |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Passwords       | argon2id (OWASP parameters: 19 MiB, t=2, p=1); min 10 characters                                                          |
+| Login           | Same error for wrong password and unknown email; dummy hash verify equalises timing                                       |
+| Access token    | HS256 JWT, 15 min (`ACCESS_TOKEN_TTL_SECONDS`), `Authorization: Bearer`                                                   |
+| Refresh token   | 256-bit random, `httpOnly` + `SameSite=Strict` cookie on `/api/v1/auth` (`Secure` in production); only its SHA-256 stored |
+| Rotation        | Every refresh revokes the old token and issues a new one                                                                  |
+| Reuse detection | Replaying a revoked token **revokes all of the user's sessions** and is audit-logged                                      |
+| Rate limits     | 10/min on register and login, 30/min on refresh, `RATE_LIMIT_PER_MINUTE` globally                                         |
 
-### Role permissions (planned)
+### Role permissions ✅
+
+Defined once in [`packages/shared/src/permissions.ts`](packages/shared/src/permissions.ts) and used
+by the API guard. The web UI will use the same map.
 
 | Capability                             | Owner | Accountant | Staff |  Viewer   |
 | -------------------------------------- | :---: | :--------: | :---: | :-------: |
@@ -479,7 +588,8 @@ API, so all demo data is real ledger data.
 ### Other measures
 
 `helmet` security headers ✅ · CORS limited to the web origin ✅ · fail-fast environment validation ✅ ·
-secrets only in git-ignored `.env` files ✅ · audit logging 🗓️ · tests that try to break RBAC and tenant isolation 🗓️
+secrets only in git-ignored `.env` files ✅ · audit logging ✅ · rate limiting ✅ ·
+tests that try to break tenant isolation and RBAC ✅ · last-owner protection with row locking ✅
 
 ## 11. Project structure
 
@@ -493,13 +603,24 @@ sme-financial-intelligence/
 │   │   │       ├── 20261129000000_init/              # Generated tables
 │   │   │       └── 20261129000100_ledger_integrity/  # Hand-written DB rules
 │   │   ├── src/
-│   │   │   ├── main.ts                   # Bootstrap: helmet, CORS, Swagger, /api/v1 prefix
-│   │   │   ├── app.module.ts
-│   │   │   ├── config/env.ts             # Zod-validated environment
+│   │   │   ├── main.ts                   # Bootstrap + Swagger
+│   │   │   ├── bootstrap.ts              # helmet, cookies, CORS, /api/v1 prefix (shared with tests)
+│   │   │   ├── app.module.ts             # Global guards: throttle → JWT → business access
+│   │   │   ├── config/                   # Zod-validated environment (ENV provider)
+│   │   │   ├── common/                   # AppError, error filter (SQLSTATE → HTTP), Zod pipe,
+│   │   │   │                             # request context decorators, idempotency interceptor
+│   │   │   ├── auth/                     # register/login/refresh/logout/me, argon2, JWT, sessions
+│   │   │   ├── businesses/               # businesses, members, BusinessAccessGuard
+│   │   │   ├── accounts/                 # chart of accounts + Sri Lankan templates
+│   │   │   ├── ledger/                   # PostingService, reversals, queries, trial balance
+│   │   │   ├── audit/                    # AuditService (transactional) + audit log API
 │   │   │   ├── health/                   # /health/live, /health/ready
 │   │   │   └── prisma/                   # PrismaService (global module)
 │   │   ├── test/
-│   │   │   └── ledger-integrity.spec.ts  # DB rules proven on PGlite
+│   │   │   ├── setup/                    # Starts PGlite over TCP + runs migrations
+│   │   │   ├── helpers/                  # Test app factory, register/business helpers
+│   │   │   ├── e2e/                      # auth, tenancy-rbac, ledger, ledger.property
+│   │   │   └── ledger-integrity.spec.ts  # DB rules proven directly in SQL
 │   │   └── .env.example
 │   └── web/                              # Next.js frontend
 │       ├── src/app/                      # App Router pages, layout, Tailwind theme
@@ -509,7 +630,8 @@ sme-financial-intelligence/
 │   └── shared/                           # Shared by web and API
 │       └── src/
 │           ├── money/money.ts            # Money value object (+ tests)
-│           └── schemas/                  # Zod schemas: common, business, ledger
+│           ├── permissions.ts            # Role → permission map (API guard + UI)
+│           └── schemas/                  # Zod schemas: common, auth, business, ledger
 ├── services/
 │   └── intelligence/                     # Python FastAPI service (uv)
 │       ├── app/
@@ -525,8 +647,11 @@ sme-financial-intelligence/
 │       ├── pyproject.toml / uv.lock
 │       └── package.json                  # Lets Turborepo run uv tasks
 ├── infrastructure/
-│   └── docker-compose.yml                # Postgres 17, Redis 7, Mailpit
-├── datasets/synthetic/                   # Generated demo data (Phase 1)
+│   ├── docker-compose.yml                # Postgres 17, Redis 7, Mailpit
+│   └── postgres/create-dev-db.sql        # Role + database for a native Postgres install
+├── datasets/synthetic/
+│   ├── generate.py                       # Demo data generator (uv script)
+│   └── out/                              # Generated CSVs (git-ignored)
 ├── docs/
 │   ├── IMPLEMENTATION_PLAN.md
 │   └── adr/                              # Architecture decision records
@@ -540,15 +665,44 @@ sme-financial-intelligence/
 
 ### Prerequisites
 
-| Tool    | Version                             | Check                                   |
-| ------- | ----------------------------------- | --------------------------------------- |
-| Node.js | 20.19+                              | `node -v`                               |
-| pnpm    | 10.x                                | `pnpm -v` (or `corepack enable`)        |
-| Python  | 3.12                                | `python --version`                      |
-| uv      | latest                              | `uv --version`                          |
-| Docker  | Engine in WSL **or** Docker Desktop | `wsl docker version` / `docker version` |
+| Tool       | Version                                                     | Check                            |
+| ---------- | ----------------------------------------------------------- | -------------------------------- |
+| Node.js    | 20.19+                                                      | `node -v`                        |
+| pnpm       | 10.x                                                        | `pnpm -v` (or `corepack enable`) |
+| Python     | 3.12                                                        | `python --version`               |
+| uv         | latest                                                      | `uv --version`                   |
+| PostgreSQL | 16+ — native install, Docker, **or** none (PGlite fallback) | see below                        |
 
 > **On Windows with little free space on C:**, read [section 13](#13-running-on-windows-with-limited-disk-space) first.
+
+### Choose a database
+
+| Option                                              | When                                                                                 | Setup                                                                                                                                                                                                                                                      |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **A. Native PostgreSQL** (recommended if installed) | PostgreSQL already runs on Windows (e.g. the `postgresql-x64-18` service, port 5432) | `"C:\Program Files\PostgreSQL\18\bin\psql.exe" -U postgres -h localhost -f infrastructure/postgres/create-dev-db.sql` (asks for your `postgres` password). Creates a separate `finsight` role and database, so it can share the server with other projects |
+| **B. Docker**                                       | Docker Engine in WSL or Docker Desktop, enough disk space                            | `pnpm infra:wsl:up` or `pnpm infra:up`. Postgres is published on **5442** (and Redis on 6380), so it runs alongside a native Postgres. Use the Docker `DATABASE_URL` from `.env.example`                                                                   |
+| **C. PGlite**                                       | No Postgres and no Docker                                                            | `pnpm --filter @finsight/api db:pglite` in its own terminal (port **5444**), then use the PGlite `DATABASE_URL` from `.env.example`                                                                                                                        |
+
+Option A is the default `DATABASE_URL` in `apps/api/.env.example`.
+
+### Ports
+
+FinSight's ports were chosen to run **alongside other local projects**, avoiding the common
+defaults 3000, 5433, 6379 and 8080. Check them any time with `pnpm ports:check`.
+
+| Port        | Service                     | Notes                                                             |
+| ----------- | --------------------------- | ----------------------------------------------------------------- |
+| 3100        | Web (Next.js)               | `apps/web/package.json`                                           |
+| 4000        | API (NestJS)                | `API_PORT`                                                        |
+| 8000        | Intelligence (FastAPI)      | `INTELLIGENCE_URL`                                                |
+| 5432        | PostgreSQL, native          | Shared server; FinSight uses its own `finsight` database and role |
+| 5442        | PostgreSQL, Docker          | Host port in `infrastructure/docker-compose.yml`                  |
+| 5444        | PostgreSQL, PGlite fallback | `db:pglite` script                                                |
+| 6380        | Redis, Docker               | `REDIS_URL` (from Phase 5)                                        |
+| 1025 / 8025 | Mailpit SMTP / UI           | Docker                                                            |
+
+To change a port, update it in the file listed and in `apps/api/.env` (`WEB_ORIGIN` must match
+the web port, or the browser's CORS check fails).
 
 ### Setup
 
@@ -561,40 +715,46 @@ cd services/intelligence; uv sync; cd ../..
 copy apps\api\.env.example apps\api\.env
 copy apps\web\.env.example apps\web\.env.local
 
-# 3. Start Postgres, Redis and Mailpit
-pnpm infra:wsl:up        # Docker Engine inside WSL (recommended here)
-# or: pnpm infra:up      # Docker Desktop
-
-# 4. Apply database migrations
+# 3. Prepare the database (option A, B or C above), then apply migrations
 pnpm db:deploy
 
-# 5. Run everything (web, API and intelligence service, with hot reload)
+# 4. Run everything (web, API and intelligence service, with hot reload)
 pnpm dev
+
+# 5. (Optional) Load two years of demo data
+uv run datasets/synthetic/generate.py --profile cafe
+uv run datasets/synthetic/generate.py --profile retail
 ```
+
+Then sign in to Swagger at http://localhost:4000/docs: call `POST /api/v1/auth/login` with
+`demo@finsight.lk` / `demo-password-123`, click **Authorize**, and paste the `accessToken`.
 
 ### Local URLs
 
-| Service                   | URL                                            |
-| ------------------------- | ---------------------------------------------- |
-| Web app                   | http://localhost:3000                          |
-| API                       | http://localhost:4000                          |
-| API docs (Swagger)        | http://localhost:4000/docs                     |
-| API readiness             | http://localhost:4000/health/ready             |
-| Intelligence service docs | http://localhost:8000/docs                     |
-| Mailpit (test inbox)      | http://localhost:8025                          |
-| PostgreSQL                | `localhost:5432` · user/password/db `finsight` |
-| Redis                     | `localhost:6379`                               |
+| Service                   | URL                                                                                 |
+| ------------------------- | ----------------------------------------------------------------------------------- |
+| Web app                   | http://localhost:3100                                                               |
+| API                       | http://localhost:4000                                                               |
+| API docs (Swagger)        | http://localhost:4000/docs                                                          |
+| API readiness             | http://localhost:4000/health/ready                                                  |
+| Intelligence service docs | http://localhost:8000/docs                                                          |
+| Mailpit (test inbox)      | http://localhost:8025                                                               |
+| PostgreSQL                | `localhost:5432` native (or 5442 Docker, 5444 PGlite) · user/password/db `finsight` |
+| Redis                     | `localhost:6380`                                                                    |
 
 ### Environment variables (`apps/api/.env`)
 
-| Variable                                   | Purpose                    | Default (dev)                                            |
-| ------------------------------------------ | -------------------------- | -------------------------------------------------------- |
-| `DATABASE_URL`                             | Postgres connection        | `postgresql://finsight:finsight@localhost:5432/finsight` |
-| `REDIS_URL`                                | Redis connection           | `redis://localhost:6379`                                 |
-| `API_PORT`                                 | API port                   | `4000`                                                   |
-| `WEB_ORIGIN`                               | Allowed CORS origin        | `http://localhost:3000`                                  |
-| `INTELLIGENCE_URL`                         | Python service URL         | `http://localhost:8000`                                  |
-| `JWT_ACCESS_SECRET` / `JWT_REFRESH_SECRET` | Token signing (≥ 32 chars) | dev placeholders. **Change in production**               |
+| Variable                   | Purpose                           | Default (dev)                                            |
+| -------------------------- | --------------------------------- | -------------------------------------------------------- |
+| `DATABASE_URL`             | Postgres connection               | `postgresql://finsight:finsight@localhost:5432/finsight` |
+| `REDIS_URL`                | Redis connection                  | `redis://localhost:6380`                                 |
+| `API_PORT`                 | API port                          | `4000`                                                   |
+| `WEB_ORIGIN`               | Allowed CORS origin               | `http://localhost:3100`                                  |
+| `INTELLIGENCE_URL`         | Python service URL                | `http://localhost:8000`                                  |
+| `JWT_ACCESS_SECRET`        | Access token signing (≥ 32 chars) | dev placeholder. **Change in production**                |
+| `ACCESS_TOKEN_TTL_SECONDS` | Access token lifetime             | `900` (15 min)                                           |
+| `REFRESH_TOKEN_TTL_DAYS`   | Refresh session lifetime          | `30`                                                     |
+| `RATE_LIMIT_PER_MINUTE`    | Global per-IP request limit       | `300` (raise temporarily for bulk seeding)               |
 
 Web: `NEXT_PUBLIC_API_URL` (default `http://localhost:4000`).
 Intelligence: `INTEL_ENVIRONMENT`, `INTEL_MODEL_DIR`, `INTEL_SERVICE_TOKEN`.
@@ -643,7 +803,8 @@ pnpm infra:wsl:up     # runs `docker compose` inside WSL against this folder
 pnpm infra:wsl:ps
 ```
 
-WSL2 forwards ports to Windows, so the apps reach Postgres at `localhost:5432` as usual.
+WSL2 forwards ports to Windows, so the apps reach Docker Postgres at `localhost:5442` and Redis at
+`localhost:6380`.
 
 ### Move tool caches to D:
 
@@ -694,21 +855,32 @@ Run from the repository root.
 | `pnpm infra:wsl:up` / `infra:wsl:down` / `infra:wsl:ps` | Infrastructure via Docker in WSL                       |
 | `pnpm infra:up` / `infra:down` / `infra:ps`             | Infrastructure via Docker Desktop                      |
 | `pnpm --filter @finsight/api prisma:studio`             | Opens Prisma Studio to browse data                     |
+| `pnpm --filter @finsight/api db:pglite`                 | Runs a PGlite dev database on port 5444 (no Docker)    |
+| `pnpm ports:check`                                      | Shows whether FinSight's ports are free                |
+| `uv run datasets/synthetic/generate.py --profile cafe`  | Loads demo data through the API                        |
 
 ## 15. Testing and quality
 
-| Layer                | Tool                                    | Covers today                                                                       |
-| -------------------- | --------------------------------------- | ---------------------------------------------------------------------------------- |
-| Shared               | Vitest                                  | `Money`: float safety, rounding, allocation, currency checks, formatting (8 tests) |
-| API unit / HTTP      | Jest + Supertest                        | Health endpoints, including the database-down case (3 tests)                       |
-| Database rules       | Jest + **PGlite** (in-process Postgres) | All 9 ledger rules against the real migrations, plus the trial balance (17 tests)  |
-| Intelligence         | Pytest                                  | Health and engine registry (2 tests)                                               |
-| Ledger properties 🗓️ | fast-check                              | Any posting sequence keeps the trial balance at 0                                  |
-| Tenant / RBAC 🗓️     | Jest                                    | Every endpoint denies cross-tenant and wrong-role access                           |
-| Models 🗓️            | Pytest + notebooks                      | Backtests and metrics compared with baselines                                      |
-| End-to-end 🗓️        | Playwright                              | Sign up → invoice → payment → dashboard                                            |
+| Layer                                                            | Tool | Covers today |
+| ---------------------------------------------------------------- | ---- | ------------ |
+| **99 automated tests** today: 85 API, 12 shared, 2 intelligence. |
 
-The database tests need **no Docker**. PGlite runs Postgres as WebAssembly inside the test process.
+| Layer                 | Tool               | Covers today                                                                                                                                                                              |
+| --------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Shared                | Vitest             | `Money`: float safety, rounding, allocation, currency checks, formatting; permission map (12 tests)                                                                                       |
+| Database rules        | Jest + PGlite      | All 9 ledger rules in raw SQL against the real migrations, plus trial balance (17 tests)                                                                                                  |
+| Auth e2e              | Jest + Supertest   | Registration, cookie flags, argon2id storage, identical login errors, rotation, **reuse detection**, logout (10 tests)                                                                    |
+| Tenancy and RBAC e2e  | Jest + Supertest   | Outsiders get 404 on every business route, cross-tenant postings rejected, the role permissions table, last-owner protection (20 tests)                                                   |
+| Ledger e2e            | Jest + Supertest   | VAT posting, 0.1 + 0.2, every validation error, trial balance and as-of date, reversals, DB blocks tampering, idempotency replay/reuse/release, pagination, audit completeness (19 tests) |
+| Ledger properties     | **fast-check**     | 20 random sequences of postings and reversals per run: trial balance always balances and matches an independent model to the cent                                                         |
+| Templates and health  | Jest               | Chart-of-accounts invariants for every business type; health endpoints (18 tests)                                                                                                         |
+| Intelligence          | Pytest             | Health and engine registry (2 tests)                                                                                                                                                      |
+| Models 🗓️             | Pytest + notebooks | Backtests and metrics compared with baselines                                                                                                                                             |
+| Browser end-to-end 🗓️ | Playwright         | Sign up → invoice → payment → dashboard                                                                                                                                                   |
+
+**No Docker needed for tests.** Jest's global setup starts PGlite (Postgres compiled to
+WebAssembly) behind a TCP socket and applies the real Prisma migrations. Every e2e test then
+exercises HTTP → NestJS → Prisma → Postgres, triggers included.
 
 ## 16. Continuous integration
 
@@ -722,17 +894,74 @@ The database tests need **no Docker**. PGlite runs Postgres as WebAssembly insid
 
 ## 17. API conventions
 
-| Convention  | Rule                                                                                                 |
-| ----------- | ---------------------------------------------------------------------------------------------------- |
-| Base path   | `/api/v1/...`; health checks at `/health/live` and `/health/ready` ✅                                |
-| Docs        | OpenAPI at `/docs` ✅                                                                                |
-| Money       | `{ "amount": "1250.00", "currency": "LKR" }`. Amounts are always strings                             |
-| Dates       | Accounting dates as `YYYY-MM-DD`; timestamps as ISO 8601 UTC                                         |
-| Tenant      | Business-scoped routes: `/api/v1/businesses/:businessId/...`; membership checked on every request 🗓️ |
-| Idempotency | `Idempotency-Key` header on payment and posting endpoints 🗓️                                         |
-| Errors      | `{ "error": { "code", "message", "details" } }`; database `LG00x` codes mapped to HTTP 409 or 422 🗓️ |
-| Pagination  | Cursor-based: `?cursor=&limit=` 🗓️                                                                   |
-| Validation  | Zod schemas from `@finsight/shared`, used by both web forms and API 🗓️                               |
+### 17.1 Conventions ✅
+
+| Convention  | Rule                                                                                                                            |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Base path   | `/api/v1/...`; health checks at `/health/live` and `/health/ready` (public)                                                     |
+| Docs        | OpenAPI at `/docs`; request bodies generated from the Zod schemas                                                               |
+| Auth        | `Authorization: Bearer <accessToken>` on everything except register, login, refresh, logout and health                          |
+| Money       | Decimal **strings** with the currency's minor units, e.g. `"debit": "118000.00"`. Never JSON numbers                            |
+| Dates       | Accounting dates as `YYYY-MM-DD`; timestamps as ISO 8601 UTC                                                                    |
+| Tenant      | Business-scoped routes: `/api/v1/businesses/:businessId/...`; membership and permission checked on every request                |
+| Idempotency | Optional `Idempotency-Key` header on posting and reversal                                                                       |
+| Errors      | `{ "error": { "code": "UNBALANCED_ENTRY", "message": "...", "details": {...} } }`. Database `LG00x` codes are mapped to 409/422 |
+| Pagination  | Cursor-based: `?limit=50&cursor=<id>` → `{ "items": [...], "nextCursor": "..." \| null }`                                       |
+| Validation  | Zod schemas from `@finsight/shared`; failures return `400 VALIDATION_FAILED` with per-field `details`                           |
+
+### 17.2 Endpoints ✅
+
+| Method         | Path (under `/api/v1`)                                     | Permission                          | Notes                                              |
+| -------------- | ---------------------------------------------------------- | ----------------------------------- | -------------------------------------------------- |
+| POST           | `/auth/register`                                           | public                              | Sets refresh cookie; 10/min                        |
+| POST           | `/auth/login`                                              | public                              | Sets refresh cookie; 10/min                        |
+| POST           | `/auth/refresh`                                            | public (cookie)                     | Rotates the refresh token                          |
+| POST           | `/auth/logout`                                             | public (cookie)                     | Revokes the session                                |
+| GET            | `/auth/me`                                                 | signed in                           | User + businesses and roles                        |
+| POST           | `/businesses`                                              | signed in                           | Creator becomes OWNER; chart of accounts seeded    |
+| GET            | `/businesses`                                              | signed in                           | Businesses you belong to                           |
+| GET / PATCH    | `/businesses/:businessId`                                  | `business.view` / `business.manage` | Base currency and type are fixed                   |
+| GET / POST     | `/businesses/:businessId/members`                          | `members.view` / `members.manage`   | Add an existing user by email                      |
+| PATCH / DELETE | `/businesses/:businessId/members/:memberId`                | `members.manage`                    | The last owner is protected                        |
+| GET / POST     | `/businesses/:businessId/accounts`                         | `accounts.view` / `accounts.manage` | `?type=&includeInactive=`                          |
+| GET / PATCH    | `/businesses/:businessId/accounts/:accountId`              | `accounts.view` / `accounts.manage` | System accounts cannot be deactivated              |
+| POST           | `/businesses/:businessId/journal-entries`                  | `ledger.post`                       | Idempotent                                         |
+| GET            | `/businesses/:businessId/journal-entries`                  | `ledger.view`                       | `?from=&to=&accountId=&sourceType=&cursor=&limit=` |
+| GET            | `/businesses/:businessId/journal-entries/:entryId`         | `ledger.view`                       |                                                    |
+| POST           | `/businesses/:businessId/journal-entries/:entryId/reverse` | `ledger.post`                       | Idempotent; `{ date?, memo? }`                     |
+| GET            | `/businesses/:businessId/reports/trial-balance`            | `reports.view`                      | `?asOf=YYYY-MM-DD`                                 |
+| GET            | `/businesses/:businessId/audit-logs`                       | `audit.view`                        | `?entityType=&cursor=&limit=`                      |
+
+**Example: post a VAT sale**
+
+```http
+POST /api/v1/businesses/{businessId}/journal-entries
+Authorization: Bearer eyJ...
+Idempotency-Key: inv-0001-post
+Content-Type: application/json
+
+{
+  "date": "2026-04-15",
+  "memo": "INV-0001",
+  "lines": [
+    { "accountId": "<1200 Accounts Receivable>", "debit": "118000.00" },
+    { "accountId": "<4000 Sales Revenue>",       "credit": "100000.00" },
+    { "accountId": "<2100 VAT Payable>",         "credit": "18000.00" }
+  ]
+}
+```
+
+An unbalanced version returns:
+
+```json
+{
+  "error": {
+    "code": "UNBALANCED_ENTRY",
+    "message": "Total debits must equal total credits",
+    "details": { "debit": "118000.00", "credit": "117999.99", "difference": "0.01" }
+  }
+}
+```
 
 ## 18. Roadmap
 
@@ -744,12 +973,13 @@ The database tests need **no Docker**. PGlite runs Postgres as WebAssembly insid
   - [x] API, web and intelligence skeletons with health checks
   - [x] Ledger schema and database integrity rules, proven by tests
   - [x] `Money` type and shared schemas, ADRs
-- [ ] **Phase 1: Ledger core** (weeks 2–3)
-  - [ ] Authentication (argon2, rotating refresh sessions)
-  - [ ] Businesses, members, roles and RBAC guards
-  - [ ] Chart-of-accounts templates (general, retail, services)
-  - [ ] PostingService, reversals, trial balance, audit log writer
-  - [ ] Synthetic data generator v1
+- [x] **Phase 1: Ledger core** (weeks 2–3)
+  - [x] Authentication (argon2id, rotating refresh sessions with reuse detection, rate limits)
+  - [x] Businesses, members, roles and an RBAC guard that fails closed
+  - [x] Chart-of-accounts templates (general, retail, restaurant, services, distribution)
+  - [x] PostingService, reversals, trial balance, idempotency, audit log writer
+  - [x] e2e tests that try to break tenancy and RBAC, plus a property-based ledger test
+  - [x] Synthetic data generator v1 (café and retail, labelled anomalies)
 - [ ] **Phase 2: Money in and out** (weeks 4–5): customers, suppliers, tax codes, invoices + PDF, bills, idempotent payments, AR/AP aging
 - [ ] **Phase 3: Reports and dashboard** (week 6): P&L, balance sheet, cash flow statement, KPIs, charts
 - [ ] **Phase 4: Data ingestion** (week 7): bank CSV import, duplicate detection, rule-based classification, receipts, recurring templates
@@ -768,6 +998,7 @@ The database tests need **no Docker**. PGlite runs Postgres as WebAssembly insid
 | [0001](docs/adr/0001-architecture.md)                   | Modular monolith + separate intelligence service; pnpm/Turborepo monorepo         |
 | [0002](docs/adr/0002-double-entry-ledger.md)            | Double-entry ledger as the single source of truth; rules enforced by the database |
 | [0003](docs/adr/0003-stateless-intelligence-service.md) | Stateless intelligence service with no database access                            |
+| [0004](docs/adr/0004-authentication-and-tenancy.md)     | Authentication, rotating sessions and the fail-closed tenant access guard         |
 
 ## 20. Contributing conventions
 

@@ -21,3 +21,8 @@ Thumbs.db
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+# local PGlite dev database (fallback when no Postgres is available)
+.pglite/
+.pglite-*/
+datasets/synthetic/out/
