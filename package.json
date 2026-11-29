@@ -16,7 +16,11 @@
     "db:migrate": "pnpm --filter @finsight/api prisma:migrate",
     "db:deploy": "pnpm --filter @finsight/api prisma:deploy",
     "infra:up": "docker compose -f infrastructure/docker-compose.yml up -d",
-    "infra:down": "docker compose -f infrastructure/docker-compose.yml down"
+    "infra:down": "docker compose -f infrastructure/docker-compose.yml down",
+    "infra:ps": "docker compose -f infrastructure/docker-compose.yml ps",
+    "infra:wsl:up": "wsl docker compose -f infrastructure/docker-compose.yml up -d",
+    "infra:wsl:down": "wsl docker compose -f infrastructure/docker-compose.yml down",
+    "infra:wsl:ps": "wsl docker compose -f infrastructure/docker-compose.yml ps"
   },
   "devDependencies": {
     "prettier": "^3.6.2",
