@@ -559,7 +559,8 @@ def main() -> int:
             entry_ids[i] = must(r, f"entry {i} ({e.memo})")["id"]
             if i == 0 and reused and r.headers.get("idempotent-replayed") != "true":
                 # The business holds data from another generator version: do not layer a second copy on top.
-                api.request("POST", f"{base}/journal-entries/{entry_ids[0]}/reverse", json={"memo": "Generator safety reversal"})
+                # Reverse on the same date as the probe, so balances are unchanged on every date.
+                api.request("POST", f"{base}/journal-entries/{entry_ids[0]}/reverse", json={"date": entries[0].day.isoformat(), "memo": "Generator safety reversal"})
                 print(
                     f"\n'{name}' already contains data from a different generator version or options.\n"
                     "Stopped: the one probe entry was reversed, so balances are unchanged. Use --business-name to seed a new business, or reset the dev database.",

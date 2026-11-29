@@ -11,6 +11,7 @@ export interface Membership {
   businessId: string;
   role: Role;
   baseCurrency: string;
+  fiscalYearStartMonth: number;
   timezone: string;
 }
 

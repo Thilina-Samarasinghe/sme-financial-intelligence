@@ -1,20 +1,76 @@
 @import 'tailwindcss';
 
-@theme {
-  --color-brand-50: oklch(0.97 0.02 165);
-  --color-brand-500: oklch(0.6 0.13 165);
-  --color-brand-700: oklch(0.45 0.11 165);
-  --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+/*
+ * Design tokens. Chart surfaces, inks and series colours follow the validated
+ * reference palette (dataviz skill, palette.md): series 1-2 pass the CVD and
+ * normal-vision checks in both modes. Light orange is below 3:1 contrast, so
+ * every chart ships a table view (the "relief" rule).
+ */
+:root {
+  color-scheme: light;
+  --page: #f9f9f9;
+  --surface: #ffffff;
+  --ink: #191919;
+  --ink-2: #666666;
+  --grid: #e7e7e7;
+  --axis: #c2c2c2;
+  --border: rgba(11, 11, 11, 0.1);
+  --hover: rgba(11, 11, 11, 0.04);
+  --series-1: #257de0;
+  --series-2: #f47230;
+  --accent: #1b64be;
+  --good: #006c10;
+  --bad: #b3261e;
+  --warn-bg: #fff4d6;
 }
 
-:root {
-  color-scheme: light dark;
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #0b0b0b;
+    --surface: #191919;
+    --ink: #efefef;
+    --ink-2: #9c9c9c;
+    --grid: #303030;
+    --axis: #474747;
+    --border: rgba(255, 255, 255, 0.1);
+    --hover: rgba(255, 255, 255, 0.05);
+    --series-1: #338ced;
+    --series-2: #e76624;
+    --accent: #6aabf1;
+    --good: #53c556;
+    --bad: #ff7b72;
+    --warn-bg: #3a2e0b;
+  }
+}
+
+@theme inline {
+  --color-page: var(--page);
+  --color-surface: var(--surface);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-line: var(--border);
+  --color-grid: var(--grid);
+  --color-hover: var(--hover);
+  --color-accent: var(--accent);
+  --color-good: var(--good);
+  --color-bad: var(--bad);
+  --color-warn: var(--warn-bg);
+  --font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
 }
 
 body {
-  @apply bg-white text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100;
+  background: var(--page);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
 }
 
 .tabular {
   font-variant-numeric: tabular-nums;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }

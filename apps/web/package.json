@@ -14,7 +14,9 @@
     "@finsight/shared": "workspace:*",
     "next": "15.5.29",
     "react": "19.1.10",
-    "react-dom": "19.1.10"
+    "react-dom": "19.1.10",
+    "react-is": "19.1.10",
+    "recharts": "^3.11.2"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.5",

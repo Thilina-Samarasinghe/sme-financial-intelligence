@@ -53,7 +53,9 @@ export class BusinessAccessGuard implements CanActivate {
 
     const membership = await this.prisma.businessMember.findUnique({
       where: { businessId_userId: { businessId, userId: req.user.id } },
-      include: { business: { select: { baseCurrency: true, timezone: true } } },
+      include: {
+        business: { select: { baseCurrency: true, timezone: true, fiscalYearStartMonth: true } },
+      },
     });
     if (!membership) throw notFound;
     if (!can(membership.role, permission)) throw AppError.forbidden();
@@ -62,6 +64,7 @@ export class BusinessAccessGuard implements CanActivate {
       businessId,
       role: membership.role,
       baseCurrency: membership.business.baseCurrency,
+      fiscalYearStartMonth: membership.business.fiscalYearStartMonth,
       timezone: membership.business.timezone,
     };
     return true;

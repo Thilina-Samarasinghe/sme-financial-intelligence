@@ -8,6 +8,7 @@ import fc from 'fast-check';
 import { BusinessesService } from '../../src/businesses/businesses.service';
 import { LedgerQueryService } from '../../src/ledger/ledger-query.service';
 import { PostingService } from '../../src/ledger/posting.service';
+import { StatementsService } from '../../src/reports/statements.service';
 import { createTestApp, registerUser, type TestApp } from '../helpers/app';
 
 const cents = (c: bigint) => {
@@ -47,6 +48,7 @@ describe('ledger invariants (property-based)', () => {
   let posting: PostingService;
   let queries: LedgerQueryService;
   let businesses: BusinessesService;
+  let statements: StatementsService;
   let userId: string;
 
   beforeAll(async () => {
@@ -54,6 +56,7 @@ describe('ledger invariants (property-based)', () => {
     posting = t.app.get(PostingService);
     queries = t.app.get(LedgerQueryService);
     businesses = t.app.get(BusinessesService);
+    statements = t.app.get(StatementsService);
     userId = (await registerUser(t.http)).id;
   });
   afterAll(() => t.close());
@@ -90,6 +93,12 @@ describe('ledger invariants (property-based)', () => {
             e.debits.forEach((d) => apply(accounts[d.acc]!.id, d.amount));
             e.credits.forEach((c) => apply(accounts[c.acc]!.id, -c.amount));
           }
+        }
+
+        // The balance sheet must balance on every date, before, during and after the postings.
+        for (const asOf of ['2026-07-31', '2026-08-14', '2026-08-28', '2026-12-31']) {
+          const bs = await statements.balanceSheet(biz.id, 'LKR', asOf, 4);
+          expect(bs.balanced).toBe(true);
         }
 
         const tb = await queries.trialBalance(biz.id, 'LKR', '2026-12-31');

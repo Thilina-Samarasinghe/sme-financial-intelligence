@@ -10,9 +10,10 @@ _Built on a double-entry ledger where the database itself enforces accounting in
 
 </div>
 
-> **Project status:** Phase 2 (money in and out) is complete: customers, suppliers, tax codes,
-> invoices with PDF, bills, payments, expenses and AR/AP aging, all posting to the double-entry
-> ledger built in Phases 0–1. Phase 3 (reports and dashboard) is next.
+> **Project status:** Phase 3 (reports and dashboard) is complete: profit and loss, balance
+> sheet, direct-method cash flow, an owner dashboard with KPIs and charts, and the first web app
+> (sign-in, business picker, statements, aging). Phase 4 (data ingestion: bank CSV import,
+> classification, recurring templates) is next.
 > The [roadmap](#18-roadmap) shows what is built and what is planned. Items marked ✅ exist in the
 > code today; items marked 🗓️ are planned.
 
@@ -78,12 +79,15 @@ added later without a schema rewrite.
 
 ## 3. Features
 
-### 01 · Financial Overview 🗓️
+### 01 · Financial Overview ✅
 
-- Revenue, expenses and net profit for any period
-- Cash and bank balances
-- Month-over-month and year-over-year comparisons
-- KPI cards: gross margin, net margin, burn rate, runway, DSO, DPO
+- ✅ Dashboard for any month: revenue, expenses, net profit, gross and net margin, each compared with the previous month
+- ✅ Position as of month end: cash and bank, receivables (and overdue), payables (and due in 30 days), DSO, cash runway
+- ✅ 12-month charts (revenue vs expenses, month-end cash), largest expenses, overdue invoices, bills due
+- ✅ Profit and loss for any period, with comparison to the previous period of equal length
+- ✅ Balance sheet as of any date (current and non-current; prior-year and current-year earnings)
+- ✅ Direct-method cash flow statement (operating / investing / financing), reconciled to cash and bank
+- 🗓️ Year-over-year views, DPO, PDF/Excel export of statements
 
 ### 02 · Invoicing and Payments ✅
 
@@ -720,6 +724,35 @@ sme-financial-intelligence/
 └── LICENSE
 ```
 
+### Web app ✅
+
+Next.js App Router (client-rendered pages behind sign-in) at http://localhost:3100.
+
+| Page                                        | What it shows                                                                                                                                      |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/login`                                    | Sign in or create an account; the session is restored silently from the refresh cookie on reload                                                   |
+| `/app`                                      | Your businesses; create a new one (type sets the chart of accounts)                                                                                |
+| `/app/:id`                                  | Dashboard: month picker, KPI tiles with deltas, position tiles, revenue vs expenses, month-end cash, largest expenses, overdue invoices, bills due |
+| `/app/:id/reports/profit-and-loss`          | Period presets (this or last month, last 3 or 12 months, this or last fiscal year) or a custom range, with an optional comparison                  |
+| `/app/:id/reports/balance-sheet`            | As-of date, with a "balanced" check                                                                                                                |
+| `/app/:id/reports/cash-flow`                | Direct method, with a "reconciled" check                                                                                                           |
+| `/app/:id/reports/receivables`, `/payables` | Aging by party with expandable documents and a ledger-reconciliation badge                                                                         |
+
+**How the frontend is built:**
+
+- **Auth:** the access token is held only in memory. Every request goes through `api()`, which
+  refreshes once on a 401 and shares one refresh call across concurrent requests.
+- **Charts (Recharts):** they follow the dataviz method.
+  - The categorical colours are slots 1–2 of a validated palette, checked with the validator for
+    colour-vision deficiency and contrast in light and dark mode.
+  - Marks are thin: columns are at most 24px with rounded 4px tops, and lines are 2px.
+  - The grid is a solid hairline, and each chart has one y-axis.
+  - There's a legend whenever a chart has two or more series, a hover tooltip on every chart, and
+    a **"View as table"** toggle on every chart.
+- **Money in the UI** uses `Money` from `@finsight/shared` for any sum. Compact figures such as
+  "LKR 3.9M" are for display only.
+- **Data loading:** refetching keeps the previous render at reduced opacity, with no skeleton flash.
+
 ## 12. Getting started
 
 ### Prerequisites
@@ -920,11 +953,14 @@ Run from the repository root.
 
 ## 15. Testing and quality
 
-**143 automated tests** today: 123 API, 18 shared, 2 intelligence.
+**161 automated tests** today: 136 API, 23 shared, 2 intelligence. The web app was also checked
+visually with headless Chrome: every page in light and dark mode, plus phone width with no
+horizontal overflow.
 
 | Layer                 | Tool               | Covers today                                                                                                                                                                                                                                                                                                                              |
 | --------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Shared                | Vitest             | `Money`: float safety, rounding, allocation, currency checks, formatting; permission map; document maths, inclusive-tax split, aging buckets (18 tests)                                                                                                                                                                                   |
+| Statements e2e        | Jest + Supertest   | A hand-computed business: P&L and comparison, balance sheet across the April fiscal-year boundary, account-by-account match with the trial balance, cash flow classification and reconciliation, transfers excluded, dashboard KPIs = statements = aging, 12-month trend totals = P&L (13 tests)                                          |
 | Documents e2e         | Jest + Supertest   | Invoice draft → issue → partial and full payment → void; ledger lines for every document type; frozen documents (API and DB); concurrent payments never over-settle; idempotent payments; bills with input VAT and duplicate detection; expenses; AR/AP aging reconciled on many dates; STAFF/VIEWER permissions; one-page PDF (26 tests) |
 | Database rules        | Jest + PGlite      | All 9 ledger rules in raw SQL against the real migrations, plus trial balance (17 tests)                                                                                                                                                                                                                                                  |
 | Auth e2e              | Jest + Supertest   | Registration, cookie flags, argon2id storage, identical login errors, rotation, **reuse detection**, logout (10 tests)                                                                                                                                                                                                                    |
@@ -1004,6 +1040,10 @@ exercises HTTP → NestJS → Prisma → Postgres, triggers included.
 | GET / POST         | `/businesses/:businessId/payments/:id` and `/void`             | `payments.view` / `sales.void` or `purchases.void`                       | Voiding reopens the documents                                      |
 | GET / POST         | `/businesses/:businessId/expenses` (`/:id`, `/:id/void`)       | `purchases.view` / `purchases.manage` / `purchases.void`                 | `total` is tax-inclusive                                           |
 | GET                | `/businesses/:businessId/reports/ar-aging` and `/ap-aging`     | `reports.view`                                                           | `?asOf=`; includes `ledger.reconciled`                             |
+| GET                | `/businesses/:businessId/reports/profit-and-loss`              | `reports.view`                                                           | `?from=&to=&compare=true`                                          |
+| GET                | `/businesses/:businessId/reports/balance-sheet`                | `reports.view`                                                           | `?asOf=`; includes `balanced`                                      |
+| GET                | `/businesses/:businessId/reports/cash-flow`                    | `reports.view`                                                           | `?from=&to=`; direct method; includes `reconciled`                 |
+| GET                | `/businesses/:businessId/dashboard`                            | `reports.view`                                                           | `?month=YYYY-MM` (default: latest month with trading activity)     |
 
 **Example: post a VAT sale**
 
@@ -1061,7 +1101,12 @@ An unbalanced version returns:
   - [x] AR/AP aging as of any date, reconciled to the ledger
   - [x] Database rules: frozen documents (LG008), paid-amount integrity (LG009), tenant checks
   - [x] Generator v2: B2B customers with realistic payment behaviour, credit suppliers, VAT returns
-- [ ] **Phase 3: Reports and dashboard** (week 6): P&L, balance sheet, cash flow statement, KPIs, charts
+- [x] **Phase 3: Reports and dashboard** (week 6)
+  - [x] P&L with period comparison, balance sheet without closing entries, direct-method cash flow
+  - [x] Dashboard API: KPIs with deltas, position, 12-month trend, attention lists
+  - [x] Web app: sign-in with silent session restore, business picker, dashboard, statements, aging
+  - [x] Charts built to the dataviz method (validated palette, both themes, table views)
+  - [x] Tests tie every statement to the trial balance and to each other
 - [ ] **Phase 4: Data ingestion** (week 7): bank CSV import, duplicate detection, rule-based classification, receipts, recurring templates
 - [ ] **Phase 5: Intelligence v1** (weeks 8–9): BullMQ jobs, hybrid forecast + backtest, anomalies, ML classifier, health score
 - [ ] **Phase 6: Simulator and v2 models** (week 10): scenarios; SARIMA/XGBoost and Isolation Forest compared against v1
@@ -1073,13 +1118,14 @@ An unbalanced version returns:
 
 ## 19. Architecture decision records
 
-| ADR                                                     | Decision                                                                          |
-| ------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| [0001](docs/adr/0001-architecture.md)                   | Modular monolith + separate intelligence service; pnpm/Turborepo monorepo         |
-| [0002](docs/adr/0002-double-entry-ledger.md)            | Double-entry ledger as the single source of truth; rules enforced by the database |
-| [0003](docs/adr/0003-stateless-intelligence-service.md) | Stateless intelligence service with no database access                            |
-| [0004](docs/adr/0004-authentication-and-tenancy.md)     | Authentication, rotating sessions and the fail-closed tenant access guard         |
-| [0005](docs/adr/0005-documents-on-the-ledger.md)        | Invoices, bills, payments and expenses as documents posting to the ledger         |
+| ADR                                                     | Decision                                                                            |
+| ------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| [0001](docs/adr/0001-architecture.md)                   | Modular monolith + separate intelligence service; pnpm/Turborepo monorepo           |
+| [0002](docs/adr/0002-double-entry-ledger.md)            | Double-entry ledger as the single source of truth; rules enforced by the database   |
+| [0003](docs/adr/0003-stateless-intelligence-service.md) | Stateless intelligence service with no database access                              |
+| [0004](docs/adr/0004-authentication-and-tenancy.md)     | Authentication, rotating sessions and the fail-closed tenant access guard           |
+| [0005](docs/adr/0005-documents-on-the-ledger.md)        | Invoices, bills, payments and expenses as documents posting to the ledger           |
+| [0006](docs/adr/0006-financial-statements.md)           | Statements from one ledger aggregation; no closing entries; direct-method cash flow |
 
 ## 20. Contributing conventions
 
