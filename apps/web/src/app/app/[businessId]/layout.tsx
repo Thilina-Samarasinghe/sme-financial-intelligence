@@ -16,6 +16,8 @@ const NAV = [
   ['/reports/cash-flow', 'Cash flow'],
   ['/reports/receivables', 'Receivables'],
   ['/reports/payables', 'Payables'],
+  ['/imports', 'Bank imports'],
+  ['/recurring', 'Recurring'],
 ] as const;
 
 function Shell({ children }: { children: ReactNode }) {

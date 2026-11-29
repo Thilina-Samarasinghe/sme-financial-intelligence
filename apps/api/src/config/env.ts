@@ -13,6 +13,8 @@ const envSchema = z.object({
   REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(30),
   /** Global per-IP request limit. Auth endpoints have their own stricter limits. */
   RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(10).default(300),
+  /** Where uploaded receipts are stored (relative to the API working directory). */
+  STORAGE_DIR: z.string().min(1).default('storage'),
 });
 
 export type Env = z.infer<typeof envSchema>;

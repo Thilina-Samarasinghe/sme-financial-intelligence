@@ -94,23 +94,29 @@ model Business {
   createdAt            DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt            DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  members         BusinessMember[]
-  accounts        Account[]
-  journalEntries  JournalEntry[]
-  journalLines    JournalLine[]
-  auditLogs       AuditLog[]
-  idempotencyKeys IdempotencyKey[]
-  customers       Customer[]
-  suppliers       Supplier[]
-  taxCodes        TaxCode[]
-  sequences       DocumentSequence[]
-  invoices        Invoice[]
-  invoiceLines    InvoiceLine[]
-  bills           Bill[]
-  billLines       BillLine[]
-  payments        Payment[]
-  allocations     PaymentAllocation[]
-  expenses        Expense[]
+  members              BusinessMember[]
+  accounts             Account[]
+  journalEntries       JournalEntry[]
+  journalLines         JournalLine[]
+  auditLogs            AuditLog[]
+  idempotencyKeys      IdempotencyKey[]
+  customers            Customer[]
+  suppliers            Supplier[]
+  taxCodes             TaxCode[]
+  sequences            DocumentSequence[]
+  invoices             Invoice[]
+  invoiceLines         InvoiceLine[]
+  bills                Bill[]
+  billLines            BillLine[]
+  payments             Payment[]
+  allocations          PaymentAllocation[]
+  expenses             Expense[]
+  bankImports          BankImport[]
+  bankImportRows       BankImportRow[]
+  classificationRules  ClassificationRule[]
+  recurringTemplates   RecurringTemplate[]
+  recurringOccurrences RecurringOccurrence[]
+  attachments          Attachment[]
 
   @@map("businesses")
 }
@@ -158,13 +164,15 @@ model Account {
   children Account[]     @relation("AccountTree")
   lines    JournalLine[]
 
-  invoiceLines      InvoiceLine[]
-  billLines         BillLine[]
-  payments          Payment[]
-  expenses          Expense[]     @relation("ExpenseAccount")
-  expensesPaidFrom  Expense[]     @relation("ExpensePaidFrom")
-  taxCodesSales     TaxCode[]     @relation("TaxSalesAccount")
-  taxCodesPurchases TaxCode[]     @relation("TaxPurchaseAccount")
+  invoiceLines        InvoiceLine[]
+  billLines           BillLine[]
+  payments            Payment[]
+  expenses            Expense[]            @relation("ExpenseAccount")
+  expensesPaidFrom    Expense[]            @relation("ExpensePaidFrom")
+  taxCodesSales       TaxCode[]            @relation("TaxSalesAccount")
+  taxCodesPurchases   TaxCode[]            @relation("TaxPurchaseAccount")
+  bankImports         BankImport[]         @relation("BankImportAccount")
+  classificationRules ClassificationRule[] @relation("RuleAccount")
 
   @@unique([businessId, code])
   /// Target for tenant-safe composite foreign keys.
@@ -608,4 +616,229 @@ model Expense {
 
   @@index([businessId, date])
   @@map("expenses")
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4: data ingestion
+//
+// Bank statements are staged (bank_imports / bank_import_rows), reviewed, and
+// only then posted through the normal services (PostingService, expenses,
+// payments). Nothing in a staged import touches the ledger.
+// ---------------------------------------------------------------------------
+
+enum BankImportStatus {
+  /**
+   * Columns could not be detected automatically; a mapping is required.
+   */
+  NEEDS_MAPPING
+  STAGED
+  COMPLETED
+}
+
+enum BankRowStatus {
+  /**
+   * Needs a decision.
+   */
+  PENDING
+  /**
+   * Has a decision and will be posted on commit.
+   */
+  READY
+  /**
+   * Flagged as already recorded or repeated; excluded unless overridden.
+   */
+  DUPLICATE
+  SKIPPED
+  POSTED
+}
+
+enum BankDecisionType {
+  ACCOUNT
+  INVOICE
+  BILL
+}
+
+enum RuleMatch {
+  CONTAINS
+  STARTS_WITH
+  EXACT
+}
+
+enum RuleDirection {
+  IN
+  OUT
+  ANY
+}
+
+enum RecurringKind {
+  EXPENSE
+  JOURNAL
+}
+
+enum RecurringFrequency {
+  WEEKLY
+  MONTHLY
+  QUARTERLY
+  YEARLY
+}
+
+model BankImport {
+  id            String           @id @default(uuid()) @db.Uuid
+  businessId    String           @map("business_id") @db.Uuid
+  /// Cash or bank account the statement belongs to.
+  bankAccountId String           @map("bank_account_id") @db.Uuid
+  fileName      String           @map("file_name")
+  /// SHA-256 of the file: the same statement cannot be imported twice into one account.
+  fileHash      String           @map("file_hash")
+  status        BankImportStatus @default(STAGED)
+  /// Original CSV text, kept so a different column mapping can be applied before posting.
+  csvText       String           @map("csv_text")
+  headers       Json
+  mapping       Json?
+  rowCount      Int              @default(0) @map("row_count")
+  createdById   String?          @map("created_by_id") @db.Uuid
+  createdAt     DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  completedAt   DateTime?        @map("completed_at") @db.Timestamptz(6)
+
+  business    Business        @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  bankAccount Account         @relation("BankImportAccount", fields: [bankAccountId, businessId], references: [id, businessId], onDelete: Restrict)
+  rows        BankImportRow[]
+
+  @@unique([businessId, bankAccountId, fileHash])
+  @@unique([id, businessId])
+  @@index([businessId, createdAt])
+  @@map("bank_imports")
+}
+
+model BankImportRow {
+  id                 String            @id @default(uuid()) @db.Uuid
+  businessId         String            @map("business_id") @db.Uuid
+  importId           String            @map("import_id") @db.Uuid
+  rowNo              Int               @map("row_no")
+  date               DateTime          @db.Date
+  description        String
+  reference          String?
+  /// Signed: positive = money in, negative = money out.
+  amount             Decimal           @db.Decimal(19, 4)
+  balance            Decimal?          @db.Decimal(19, 4)
+  /// sha256(date|amount|normalised description), for duplicate detection across imports.
+  fingerprint        String
+  status             BankRowStatus     @default(PENDING)
+  /// What the classifier suggests: { type, accountId|invoiceId|billId, label, confidence, source, ruleId }.
+  suggestion         Json?
+  decisionType       BankDecisionType? @map("decision_type")
+  accountId          String?           @map("account_id") @db.Uuid
+  taxCodeId          String?           @map("tax_code_id") @db.Uuid
+  invoiceId          String?           @map("invoice_id") @db.Uuid
+  billId             String?           @map("bill_id") @db.Uuid
+  duplicateReason    String?           @map("duplicate_reason")
+  duplicateOfRowId   String?           @map("duplicate_of_row_id") @db.Uuid
+  duplicateOfEntryId String?           @map("duplicate_of_entry_id") @db.Uuid
+  /// What posting created: "journal_entry" | "expense" | "payment".
+  postedEntityType   String?           @map("posted_entity_type")
+  postedEntityId     String?           @map("posted_entity_id") @db.Uuid
+  journalEntryId     String?           @map("journal_entry_id") @db.Uuid
+  updatedAt          DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  business Business   @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  import   BankImport @relation(fields: [importId, businessId], references: [id, businessId], onDelete: Cascade)
+
+  @@unique([importId, rowNo])
+  @@index([businessId, fingerprint])
+  @@index([importId, status])
+  @@map("bank_import_rows")
+}
+
+/// Business-specific classification rules ("descriptions containing DIALOG go to 6220").
+model ClassificationRule {
+  id          String        @id @default(uuid()) @db.Uuid
+  businessId  String        @map("business_id") @db.Uuid
+  /// Matched against the normalised description (upper case, single spaces).
+  pattern     String
+  matchType   RuleMatch     @default(CONTAINS) @map("match_type")
+  direction   RuleDirection @default(ANY)
+  accountId   String        @map("account_id") @db.Uuid
+  taxCodeId   String?       @map("tax_code_id") @db.Uuid
+  /// Lower runs first.
+  priority    Int           @default(100)
+  isActive    Boolean       @default(true) @map("is_active")
+  hits        Int           @default(0)
+  createdById String?       @map("created_by_id") @db.Uuid
+  createdAt   DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  account  Account  @relation("RuleAccount", fields: [accountId, businessId], references: [id, businessId], onDelete: Restrict)
+
+  @@unique([businessId, pattern, matchType, direction])
+  @@index([businessId, isActive, priority])
+  @@map("classification_rules")
+}
+
+model RecurringTemplate {
+  id          String             @id @default(uuid()) @db.Uuid
+  businessId  String             @map("business_id") @db.Uuid
+  name        String
+  kind        RecurringKind
+  frequency   RecurringFrequency
+  /// Every N periods (e.g. 2 = every second month).
+  interval    Int                @default(1) @db.SmallInt
+  /// For monthly/quarterly/yearly: day of month (clamped to the month length, so 31 = last day).
+  dayOfMonth  Int?               @map("day_of_month") @db.SmallInt
+  startDate   DateTime           @map("start_date") @db.Date
+  endDate     DateTime?          @map("end_date") @db.Date
+  nextRunDate DateTime           @map("next_run_date") @db.Date
+  lastRunDate DateTime?          @map("last_run_date") @db.Date
+  isActive    Boolean            @default(true) @map("is_active")
+  /// EXPENSE: expense input without date. JOURNAL: { memo, lines }.
+  payload     Json
+  createdById String?            @map("created_by_id") @db.Uuid
+  createdAt   DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  business    Business              @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  occurrences RecurringOccurrence[]
+
+  @@unique([businessId, name])
+  @@unique([id, businessId])
+  @@map("recurring_templates")
+}
+
+/// One posted occurrence. The unique (template, due date) makes running a template idempotent.
+model RecurringOccurrence {
+  id             String   @id @default(uuid()) @db.Uuid
+  businessId     String   @map("business_id") @db.Uuid
+  templateId     String   @map("template_id") @db.Uuid
+  dueDate        DateTime @map("due_date") @db.Date
+  journalEntryId String   @map("journal_entry_id") @db.Uuid
+  expenseId      String?  @map("expense_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business Business          @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  template RecurringTemplate @relation(fields: [templateId, businessId], references: [id, businessId], onDelete: Restrict)
+
+  @@unique([templateId, dueDate])
+  @@map("recurring_occurrences")
+}
+
+/// Receipts and documents attached to an expense, bill, invoice or journal entry.
+model Attachment {
+  id           String   @id @default(uuid()) @db.Uuid
+  businessId   String   @map("business_id") @db.Uuid
+  /// "expense" | "bill" | "invoice" | "journal_entry"
+  entityType   String   @map("entity_type")
+  entityId     String   @map("entity_id") @db.Uuid
+  fileName     String   @map("file_name")
+  contentType  String   @map("content_type")
+  size         Int
+  sha256       String
+  /// Random key on disk; never derived from the user's file name.
+  storageKey   String   @unique @map("storage_key")
+  uploadedById String?  @map("uploaded_by_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Restrict)
+
+  @@index([businessId, entityType, entityId])
+  @@map("attachments")
 }

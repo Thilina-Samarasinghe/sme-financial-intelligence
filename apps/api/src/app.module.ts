@@ -2,6 +2,9 @@ import { Module } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AccountsModule } from './accounts/accounts.module';
+import { AttachmentsModule } from './attachments/attachments.module';
+import { IngestionModule } from './ingestion/ingestion.module';
+import { RecurringModule } from './recurring/recurring.module';
 import { AuditModule } from './audit/audit.module';
 import { AuthModule } from './auth/auth.module';
 import { JwtAuthGuard } from './auth/jwt-auth.guard';
@@ -43,6 +46,9 @@ import { ContactsModule } from './contacts/contacts.module';
     PurchasesModule,
     PaymentsModule,
     ReportsModule,
+    IngestionModule,
+    RecurringModule,
+    AttachmentsModule,
   ],
   controllers: [HealthController],
   providers: [

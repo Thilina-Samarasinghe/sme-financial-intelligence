@@ -77,8 +77,18 @@ export class ExpensesService {
   ) {}
 
   async create(ctx: Ctx, input: ExpenseInput) {
+    const { id } = await this.prisma.$transaction((tx) => this.createIn(tx, ctx, input));
+    return this.get(ctx, id);
+  }
+
+  /** Records it inside the caller's transaction (used by bank imports). */
+  async createIn(
+    tx: Prisma.TransactionClient,
+    ctx: Ctx,
+    input: ExpenseInput,
+  ): Promise<{ id: string; journalEntryId: string }> {
     const id = randomUUID();
-    await this.prisma.$transaction(async (tx) => {
+    {
       await assertSettlementAccount(
         tx,
         ctx.businessId,
@@ -167,8 +177,8 @@ export class ExpensesService {
         },
         ip: ctx.ip,
       });
-    });
-    return this.get(ctx, id);
+      return { id, journalEntryId: entry.id };
+    }
   }
 
   async void(ctx: Ctx, expenseId: string, input: VoidDocumentInput) {

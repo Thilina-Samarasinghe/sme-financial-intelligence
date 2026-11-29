@@ -9,7 +9,7 @@
     "emitDecoratorMetadata": true,
     "isolatedModules": false,
     "declaration": false,
-    "types": ["node", "jest"]
+    "types": ["node", "jest", "multer"]
   },
   "include": ["src", "test"]
 }

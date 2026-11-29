@@ -88,6 +88,14 @@ describe('tenancy and RBAC (e2e)', () => {
       ['GET', '/expenses'],
       ['GET', '/reports/ar-aging'],
       ['GET', '/reports/ap-aging'],
+      ['GET', '/reports/profit-and-loss?from=2026-01-01&to=2026-01-31'],
+      ['GET', '/dashboard'],
+      ['GET', '/bank-imports'],
+      ['POST', '/bank-imports'],
+      ['GET', '/classification-rules'],
+      ['GET', '/recurring-templates'],
+      ['GET', '/recurring-templates/upcoming'],
+      ['POST', '/recurring-templates/run-due'],
     ])('outsider gets 404 (not 403) for %s %s', async (method, path) => {
       const req = method === 'GET' ? t.http.get(url(path)) : t.http.post(url(path)).send({});
       const res = await req.set(outsider.auth).expect(404);

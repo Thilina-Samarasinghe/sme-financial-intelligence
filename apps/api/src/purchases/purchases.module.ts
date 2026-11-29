@@ -8,6 +8,6 @@ import { BillsController, ExpensesController } from './purchases.controller';
   imports: [LedgerModule],
   controllers: [BillsController, ExpensesController],
   providers: [BillsService, ExpensesService],
-  exports: [BillsService],
+  exports: [BillsService, ExpensesService],
 })
 export class PurchasesModule {}

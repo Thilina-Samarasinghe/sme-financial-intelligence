@@ -44,6 +44,31 @@ export function refreshSession(): Promise<boolean> {
   return refreshing;
 }
 
+/** Multipart upload (CSV statements, receipts). Same auth and refresh behaviour as `api()`. */
+export async function apiUpload<T>(path: string, form: FormData, retried = false): Promise<T> {
+  const res = await fetch(`${BASE}${path}`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+    body: form,
+  });
+  if (res.status === 401 && !retried && (await refreshSession()))
+    return apiUpload<T>(path, form, true);
+  const data = (await res.json().catch(() => null)) as {
+    error?: { code: string; message: string; details?: unknown };
+  } | null;
+  if (!res.ok) {
+    const e = data?.error;
+    throw new ApiError(
+      res.status,
+      e?.code ?? 'HTTP_ERROR',
+      e?.message ?? res.statusText,
+      e?.details,
+    );
+  }
+  return data as T;
+}
+
 interface RequestOptions {
   method?: string;
   body?: unknown;

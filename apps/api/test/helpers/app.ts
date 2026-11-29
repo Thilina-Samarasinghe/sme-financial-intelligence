@@ -1,6 +1,7 @@
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
 import request from 'supertest';
 import type TestAgent from 'supertest/lib/agent';
 import { AppModule } from '../../src/app.module';
@@ -18,6 +19,7 @@ export interface TestApp {
 export async function createTestApp(): Promise<TestApp> {
   process.env.NODE_ENV = 'test';
   process.env.JWT_ACCESS_SECRET ??= 'test-access-secret-0123456789-abcdefghij';
+  process.env.STORAGE_DIR ??= join(__dirname, '..', '..', '.test-storage');
   const env = loadEnv();
 
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();

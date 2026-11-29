@@ -10,10 +10,11 @@ _Built on a double-entry ledger where the database itself enforces accounting in
 
 </div>
 
-> **Project status:** Phase 3 (reports and dashboard) is complete: profit and loss, balance
-> sheet, direct-method cash flow, an owner dashboard with KPIs and charts, and the first web app
-> (sign-in, business picker, statements, aging). Phase 4 (data ingestion: bank CSV import,
-> classification, recurring templates) is next.
+> **Project status:** Phase 4 (data ingestion) is complete. Bank statement CSV import works with
+> automatic column detection, three kinds of duplicate detection, rule/history/keyword
+> classification, invoice and bill matching, and one-pass review in the web app. Recurring
+> templates and receipt attachments are in too. Phase 5 (intelligence v1: forecasting,
+> anomalies, ML classification, health score) is next.
 > The [roadmap](#18-roadmap) shows what is built and what is planned. Items marked ✅ exist in the
 > code today; items marked 🗓️ are planned.
 
@@ -99,12 +100,19 @@ added later without a schema rewrite.
 - ✅ Idempotent invoice creation, issuing and payment recording (safe to retry)
 - 🗓️ Payment reminders by email (Phase 7) · overpayments and credit notes (later)
 
-### 03 · Income and Expense Management
+### 03 · Income and Expense Management ✅
 
 - ✅ Expenses from tax-inclusive receipts (VAT backed out automatically), paid from cash or bank
 - ✅ Supplier bills with approval, duplicate-reference detection and partial payments
+- ✅ **Bank statement CSV import:**
+  - Detects the layout of typical Sri Lankan bank exports: title lines, Withdrawals/Deposits, DR/CR, DD/MM dates.
+  - Detects duplicates against the same file, earlier imports and the ledger.
+  - Suggests categories from your rules, your history, Sri Lankan keywords and open invoices or bills.
+  - One review pass, then commit.
+- ✅ **Rules that learn:** "Remember" turns a correction into a rule and applies it to the rest of the file
+- ✅ **Recurring templates** (rent, subscriptions, payroll with EPF/ETF): idempotent posting, plus upcoming cash impact
+- ✅ **Receipt attachments** (PDF, PNG, JPEG, WebP; type checked from file content) on expenses, bills, invoices and journal entries
 - ✅ Filtering by date, account, supplier and status
-- 🗓️ Recurring expense templates · bank statement CSV import · receipt attachments (Phase 4)
 
 ### 04 · Accounts Receivable and Payable ✅
 
@@ -391,6 +399,36 @@ Bills follow the same flow, with `APPROVED` in place of `ISSUED`.
 **Out of scope for now:** overpayments and unapplied credit, credit notes, partial voids and
 multi-currency documents.
 
+### 6.8 Bank statement import ✅
+
+```mermaid
+flowchart LR
+    U[CSV upload] --> D{Layout detected?}
+    D -- no --> M[Mapping editor] --> S
+    D -- yes --> S[Staged rows]
+    S --> F[Duplicate checks:<br/>same file · earlier import · ledger ±3 days]
+    F --> C[Suggestions:<br/>rule · invoice/bill · history · keyword]
+    C --> R[Review: confident rows pre-filled,<br/>'Remember' fixes a payee once]
+    R --> P[Commit: each row posts as an expense,<br/>a payment or a journal entry, atomically]
+```
+
+| Duplicate kind                                                        | Detection                                                      | Result                                               |
+| --------------------------------------------------------------------- | -------------------------------------------------------------- | ---------------------------------------------------- |
+| Same file uploaded again                                              | SHA-256 per bank account                                       | `409 DUPLICATE_IMPORT`                               |
+| Row already in an earlier statement                                   | Fingerprint (date, amount, normalised description)             | `DUPLICATE`                                          |
+| Row already recorded in the ledger (for example rent entered by hand) | Same amount on this account within ±3 days, not from an import | `DUPLICATE`, linked to the entry                     |
+| Same row twice in one file                                            | Repeated fingerprint                                           | Held as `PENDING` with a warning (it may be genuine) |
+
+Rows are never posted straight to AR or AP. Customer receipts and supplier payments are matched
+to an invoice or bill, so the aging reports stay reconciled. Full design:
+[ADR 0007](docs/adr/0007-bank-import-and-classification.md).
+
+**Try it:**
+
+1. Run `uv run datasets/synthetic/generate.py --profile cafe --bank-statement 3`.
+2. Create a business.
+3. Go to **Bank imports** and upload `datasets/synthetic/out/cafe-bank-statement.csv`.
+
 ## 7. Data model
 
 ### 7.1 Implemented tables ✅
@@ -443,37 +481,38 @@ erDiagram
     }
 ```
 
-| Table                             | Purpose                                                                        |
-| --------------------------------- | ------------------------------------------------------------------------------ |
-| `users`                           | User accounts (email, argon2 password hash)                                    |
-| `sessions`                        | Refresh-token sessions (hashed token, expiry, revocation)                      |
-| `businesses`                      | Tenant: business profile, base currency, fiscal year, timezone, VAT number     |
-| `business_members`                | User ↔ business link with a role (OWNER, ACCOUNTANT, STAFF, VIEWER)            |
-| `accounts`                        | Chart of accounts (hierarchical)                                               |
-| `journal_entries`                 | Accounting transactions (header)                                               |
-| `journal_lines`                   | Debit and credit lines                                                         |
-| `audit_logs`                      | Append-only activity history                                                   |
-| `idempotency_keys`                | Safe retries for mutating requests                                             |
-| `customers`, `suppliers`          | Counterparties with payment terms; names unique per business                   |
-| `tax_codes`                       | Configurable rates (VAT 18%, zero-rated, …) with output and input tax accounts |
-| `document_sequences`              | Gap-free document numbering per business                                       |
-| `invoices`, `invoice_lines`       | Sales invoices; lines copy the tax rate they were written with                 |
-| `bills`, `bill_lines`             | Supplier bills (accounts payable)                                              |
-| `payments`, `payment_allocations` | Money received or paid, allocated across invoices or bills                     |
-| `expenses`                        | Costs paid on the spot (cash or bank)                                          |
+| Table                                          | Purpose                                                                                                        |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `users`                                        | User accounts (email, argon2 password hash)                                                                    |
+| `sessions`                                     | Refresh-token sessions (hashed token, expiry, revocation)                                                      |
+| `businesses`                                   | Tenant: business profile, base currency, fiscal year, timezone, VAT number                                     |
+| `business_members`                             | User ↔ business link with a role (OWNER, ACCOUNTANT, STAFF, VIEWER)                                            |
+| `accounts`                                     | Chart of accounts (hierarchical)                                                                               |
+| `journal_entries`                              | Accounting transactions (header)                                                                               |
+| `journal_lines`                                | Debit and credit lines                                                                                         |
+| `audit_logs`                                   | Append-only activity history                                                                                   |
+| `idempotency_keys`                             | Safe retries for mutating requests                                                                             |
+| `customers`, `suppliers`                       | Counterparties with payment terms; names unique per business                                                   |
+| `tax_codes`                                    | Configurable rates (VAT 18%, zero-rated, …) with output and input tax accounts                                 |
+| `document_sequences`                           | Gap-free document numbering per business                                                                       |
+| `invoices`, `invoice_lines`                    | Sales invoices; lines copy the tax rate they were written with                                                 |
+| `bills`, `bill_lines`                          | Supplier bills (accounts payable)                                                                              |
+| `payments`, `payment_allocations`              | Money received or paid, allocated across invoices or bills                                                     |
+| `expenses`                                     | Costs paid on the spot (cash or bank)                                                                          |
+| `bank_imports`, `bank_import_rows`             | Staged statements: original CSV, mapping, rows with suggestion, decision, duplicate flags and what they posted |
+| `classification_rules`                         | Business rules: pattern, match type, direction → account (and tax code)                                        |
+| `recurring_templates`, `recurring_occurrences` | Repeating expenses/journals; one occurrence row per posted due date (unique)                                   |
+| `attachments`                                  | Receipt metadata (sniffed type, SHA-256, random storage key)                                                   |
 
 ### 7.2 Planned tables 🗓️
 
-| Table                              | Phase | Purpose                                       |
-| ---------------------------------- | ----- | --------------------------------------------- |
-| `recurring_templates`              | 4     | Rent, salaries, subscriptions                 |
-| `bank_imports`, `bank_import_rows` | 4     | CSV staging and matching                      |
-| `attachments`                      | 4     | Receipts and documents                        |
-| `budgets`                          | 5     | Budget limits per category                    |
-| `classification_feedback`          | 5     | User corrections used to train the classifier |
-| `financial_forecasts`              | 5     | Stored forecast results and metrics           |
-| `anomaly_events`                   | 5     | Flagged transactions and their review status  |
-| `scenarios`                        | 6     | Saved what-if scenarios                       |
+| Table                     | Phase | Purpose                                       |
+| ------------------------- | ----- | --------------------------------------------- |
+| `budgets`                 | 5     | Budget limits per category                    |
+| `classification_feedback` | 5     | User corrections used to train the classifier |
+| `financial_forecasts`     | 5     | Stored forecast results and metrics           |
+| `anomaly_events`          | 5     | Flagged transactions and their review status  |
+| `scenarios`               | 6     | Saved what-if scenarios                       |
 
 ## 8. Intelligence engines
 
@@ -728,15 +767,18 @@ sme-financial-intelligence/
 
 Next.js App Router (client-rendered pages behind sign-in) at http://localhost:3100.
 
-| Page                                        | What it shows                                                                                                                                      |
-| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/login`                                    | Sign in or create an account; the session is restored silently from the refresh cookie on reload                                                   |
-| `/app`                                      | Your businesses; create a new one (type sets the chart of accounts)                                                                                |
-| `/app/:id`                                  | Dashboard: month picker, KPI tiles with deltas, position tiles, revenue vs expenses, month-end cash, largest expenses, overdue invoices, bills due |
-| `/app/:id/reports/profit-and-loss`          | Period presets (this or last month, last 3 or 12 months, this or last fiscal year) or a custom range, with an optional comparison                  |
-| `/app/:id/reports/balance-sheet`            | As-of date, with a "balanced" check                                                                                                                |
-| `/app/:id/reports/cash-flow`                | Direct method, with a "reconciled" check                                                                                                           |
-| `/app/:id/reports/receivables`, `/payables` | Aging by party with expandable documents and a ledger-reconciliation badge                                                                         |
+| Page                                        | What it shows                                                                                                                                                                                                                                |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/login`                                    | Sign in or create an account; the session is restored silently from the refresh cookie on reload                                                                                                                                             |
+| `/app`                                      | Your businesses; create a new one (type sets the chart of accounts)                                                                                                                                                                          |
+| `/app/:id`                                  | Dashboard: month picker, KPI tiles with deltas, position tiles, revenue vs expenses, month-end cash, largest expenses, overdue invoices, bills due                                                                                           |
+| `/app/:id/reports/profit-and-loss`          | Period presets (this or last month, last 3 or 12 months, this or last fiscal year) or a custom range, with an optional comparison                                                                                                            |
+| `/app/:id/reports/balance-sheet`            | As-of date, with a "balanced" check                                                                                                                                                                                                          |
+| `/app/:id/reports/cash-flow`                | Direct method, with a "reconciled" check                                                                                                                                                                                                     |
+| `/app/:id/reports/receivables`, `/payables` | Aging by party with expandable documents and a ledger-reconciliation badge                                                                                                                                                                   |
+| `/app/:id/imports`                          | Upload a CSV statement into a bank or cash account; list of past imports                                                                                                                                                                     |
+| `/app/:id/imports/:importId`                | Review: tabs by status, suggestion and its source and confidence on each row, inline account picker with "Remember", bulk apply or skip, duplicate overrides, "Post N ready rows"; a column-mapping editor when the layout is not recognised |
+| `/app/:id/recurring`                        | Templates (pause or resume), "Post everything due", next 90 days with cash impact and overdue flags, add a recurring expense                                                                                                                 |
 
 **How the frontend is built:**
 
@@ -836,17 +878,18 @@ Then sign in to Swagger at http://localhost:4000/docs: call `POST /api/v1/auth/l
 
 ### Environment variables (`apps/api/.env`)
 
-| Variable                   | Purpose                           | Default (dev)                                            |
-| -------------------------- | --------------------------------- | -------------------------------------------------------- |
-| `DATABASE_URL`             | Postgres connection               | `postgresql://finsight:finsight@localhost:5432/finsight` |
-| `REDIS_URL`                | Redis connection                  | `redis://localhost:6380`                                 |
-| `API_PORT`                 | API port                          | `4000`                                                   |
-| `WEB_ORIGIN`               | Allowed CORS origin               | `http://localhost:3100`                                  |
-| `INTELLIGENCE_URL`         | Python service URL                | `http://localhost:8000`                                  |
-| `JWT_ACCESS_SECRET`        | Access token signing (≥ 32 chars) | dev placeholder. **Change in production**                |
-| `ACCESS_TOKEN_TTL_SECONDS` | Access token lifetime             | `900` (15 min)                                           |
-| `REFRESH_TOKEN_TTL_DAYS`   | Refresh session lifetime          | `30`                                                     |
-| `RATE_LIMIT_PER_MINUTE`    | Global per-IP request limit       | `300` (raise temporarily for bulk seeding)               |
+| Variable                   | Purpose                            | Default (dev)                                            |
+| -------------------------- | ---------------------------------- | -------------------------------------------------------- |
+| `DATABASE_URL`             | Postgres connection                | `postgresql://finsight:finsight@localhost:5432/finsight` |
+| `REDIS_URL`                | Redis connection                   | `redis://localhost:6380`                                 |
+| `API_PORT`                 | API port                           | `4000`                                                   |
+| `WEB_ORIGIN`               | Allowed CORS origin                | `http://localhost:3100`                                  |
+| `INTELLIGENCE_URL`         | Python service URL                 | `http://localhost:8000`                                  |
+| `JWT_ACCESS_SECRET`        | Access token signing (≥ 32 chars)  | dev placeholder. **Change in production**                |
+| `ACCESS_TOKEN_TTL_SECONDS` | Access token lifetime              | `900` (15 min)                                           |
+| `REFRESH_TOKEN_TTL_DAYS`   | Refresh session lifetime           | `30`                                                     |
+| `RATE_LIMIT_PER_MINUTE`    | Global per-IP request limit        | `300` (raise temporarily for bulk seeding)               |
+| `STORAGE_DIR`              | Where uploaded receipts are stored | `storage` (relative to `apps/api`, git-ignored)          |
 
 Web: `NEXT_PUBLIC_API_URL` (default `http://localhost:4000`).
 Intelligence: `INTEL_ENVIRONMENT`, `INTEL_MODEL_DIR`, `INTEL_SERVICE_TOKEN`.
@@ -934,43 +977,49 @@ uv cache clean
 
 Run from the repository root.
 
-| Script                                                  | What it does                                           |
-| ------------------------------------------------------- | ------------------------------------------------------ |
-| `pnpm dev`                                              | Runs web, API and intelligence service with hot reload |
-| `pnpm build`                                            | Builds all packages (Turborepo, cached)                |
-| `pnpm test`                                             | Runs every test suite                                  |
-| `pnpm typecheck`                                        | TypeScript and mypy checks                             |
-| `pnpm lint`                                             | Lint checks (TypeScript, Ruff)                         |
-| `pnpm format` / `pnpm format:check`                     | Prettier write / check                                 |
-| `pnpm db:deploy`                                        | Applies Prisma migrations                              |
-| `pnpm db:migrate`                                       | Creates a new migration from schema changes (dev)      |
-| `pnpm infra:wsl:up` / `infra:wsl:down` / `infra:wsl:ps` | Infrastructure via Docker in WSL                       |
-| `pnpm infra:up` / `infra:down` / `infra:ps`             | Infrastructure via Docker Desktop                      |
-| `pnpm --filter @finsight/api prisma:studio`             | Opens Prisma Studio to browse data                     |
-| `pnpm --filter @finsight/api db:pglite`                 | Runs a PGlite dev database on port 5444 (no Docker)    |
-| `pnpm ports:check`                                      | Shows whether FinSight's ports are free                |
-| `uv run datasets/synthetic/generate.py --profile cafe`  | Loads demo data through the API                        |
+| Script                                                                    | What it does                                            |
+| ------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `pnpm dev`                                                                | Runs web, API and intelligence service with hot reload  |
+| `pnpm build`                                                              | Builds all packages (Turborepo, cached)                 |
+| `pnpm test`                                                               | Runs every test suite                                   |
+| `pnpm typecheck`                                                          | TypeScript and mypy checks                              |
+| `pnpm lint`                                                               | Lint checks (TypeScript, Ruff)                          |
+| `pnpm format` / `pnpm format:check`                                       | Prettier write / check                                  |
+| `pnpm db:deploy`                                                          | Applies Prisma migrations                               |
+| `pnpm db:migrate`                                                         | Creates a new migration from schema changes (dev)       |
+| `pnpm infra:wsl:up` / `infra:wsl:down` / `infra:wsl:ps`                   | Infrastructure via Docker in WSL                        |
+| `pnpm infra:up` / `infra:down` / `infra:ps`                               | Infrastructure via Docker Desktop                       |
+| `pnpm --filter @finsight/api prisma:studio`                               | Opens Prisma Studio to browse data                      |
+| `pnpm --filter @finsight/api db:pglite`                                   | Runs a PGlite dev database on port 5444 (no Docker)     |
+| `pnpm ports:check`                                                        | Shows whether FinSight's ports are free                 |
+| `uv run datasets/synthetic/generate.py --profile cafe`                    | Loads demo data through the API                         |
+| `uv run datasets/synthetic/generate.py --profile cafe --bank-statement 3` | Writes a realistic 3-month bank CSV to try the importer |
 
 ## 15. Testing and quality
 
-**161 automated tests** today: 136 API, 23 shared, 2 intelligence. The web app was also checked
+**229 automated tests** today: 204 API, 23 shared, 2 intelligence. The web app was also checked
 visually with headless Chrome: every page in light and dark mode, plus phone width with no
-horizontal overflow.
+horizontal overflow. The bank import was also run end to end through the UI: 162 generated rows,
+91% classified automatically, and two "remember" decisions handled the rest.
 
-| Layer                 | Tool               | Covers today                                                                                                                                                                                                                                                                                                                              |
-| --------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Shared                | Vitest             | `Money`: float safety, rounding, allocation, currency checks, formatting; permission map; document maths, inclusive-tax split, aging buckets (18 tests)                                                                                                                                                                                   |
-| Statements e2e        | Jest + Supertest   | A hand-computed business: P&L and comparison, balance sheet across the April fiscal-year boundary, account-by-account match with the trial balance, cash flow classification and reconciliation, transfers excluded, dashboard KPIs = statements = aging, 12-month trend totals = P&L (13 tests)                                          |
-| Documents e2e         | Jest + Supertest   | Invoice draft → issue → partial and full payment → void; ledger lines for every document type; frozen documents (API and DB); concurrent payments never over-settle; idempotent payments; bills with input VAT and duplicate detection; expenses; AR/AP aging reconciled on many dates; STAFF/VIEWER permissions; one-page PDF (26 tests) |
-| Database rules        | Jest + PGlite      | All 9 ledger rules in raw SQL against the real migrations, plus trial balance (17 tests)                                                                                                                                                                                                                                                  |
-| Auth e2e              | Jest + Supertest   | Registration, cookie flags, argon2id storage, identical login errors, rotation, **reuse detection**, logout (10 tests)                                                                                                                                                                                                                    |
-| Tenancy and RBAC e2e  | Jest + Supertest   | Outsiders get 404 on all 18 business route groups; cross-tenant postings, invoices and payment allocations rejected; the role permissions table; last-owner protection (32 tests)                                                                                                                                                         |
-| Ledger e2e            | Jest + Supertest   | VAT posting, 0.1 + 0.2, every validation error, trial balance and as-of date, reversals, DB blocks tampering, idempotency replay/reuse/release, pagination, audit completeness (19 tests)                                                                                                                                                 |
-| Ledger properties     | **fast-check**     | 20 random sequences of postings and reversals per run: trial balance always balances and matches an independent model to the cent                                                                                                                                                                                                         |
-| Templates and health  | Jest               | Chart-of-accounts invariants for every business type; health endpoints (18 tests)                                                                                                                                                                                                                                                         |
-| Intelligence          | Pytest             | Health and engine registry (2 tests)                                                                                                                                                                                                                                                                                                      |
-| Models 🗓️             | Pytest + notebooks | Backtests and metrics compared with baselines                                                                                                                                                                                                                                                                                             |
-| Browser end-to-end 🗓️ | Playwright         | Sign up → invoice → payment → dashboard                                                                                                                                                                                                                                                                                                   |
+| Layer                         | Tool               | Covers today                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ----------------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Shared                        | Vitest             | `Money`: float safety, rounding, allocation, currency checks, formatting; permission map; document maths, inclusive-tax split, aging buckets (18 tests)                                                                                                                                                                                                                                                                                                                                         |
+| Import parsing (unit)         | Jest               | CSV quoting/BOM/delimiters, amount notations (DR/CR, brackets, LKR), date formats and DD/MM-vs-MM/DD inference, header detection below bank title lines, merchant keys, keyword word boundaries (21 tests)                                                                                                                                                                                                                                                                                      |
+| Bank import e2e               | Jest + Supertest   | The done criterion on a 3-month Commercial Bank-style statement: layout detected, same file refused, hand-entered rent flagged, same-day repeat held for review, 10 keyword categories, invoice/bill matches, ≥85% auto-classified, one "remember" fixes a payee, commit posts 43 rows, **ledger bank balance = statement closing balance**, invoices/bill settled, posted rows immutable, the next statement learns (rule + history) and skips overlap, manual mapping, permissions (25 tests) |
+| Recurring and attachments e2e | Jest + Supertest   | Idempotent monthly runs, 31st → 28 Feb, payroll journal cash impact, overdue upcoming, pause, append-only occurrences; receipt stored and served unchanged, type sniffing, path-traversal names, tenant isolation, viewer rights (9 tests)                                                                                                                                                                                                                                                      |
+| Schedules (unit)              | Jest               | Monthly/quarterly/yearly/weekly/interval schedules, month-end clamping incl. leap years, end dates (5 tests)                                                                                                                                                                                                                                                                                                                                                                                    |
+| Statements e2e                | Jest + Supertest   | A hand-computed business: P&L and comparison, balance sheet across the April fiscal-year boundary, account-by-account match with the trial balance, cash flow classification and reconciliation, transfers excluded, dashboard KPIs = statements = aging, 12-month trend totals = P&L (13 tests)                                                                                                                                                                                                |
+| Documents e2e                 | Jest + Supertest   | Invoice draft → issue → partial and full payment → void; ledger lines for every document type; frozen documents (API and DB); concurrent payments never over-settle; idempotent payments; bills with input VAT and duplicate detection; expenses; AR/AP aging reconciled on many dates; STAFF/VIEWER permissions; one-page PDF (26 tests)                                                                                                                                                       |
+| Database rules                | Jest + PGlite      | All 9 ledger rules in raw SQL against the real migrations, plus trial balance (17 tests)                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Auth e2e                      | Jest + Supertest   | Registration, cookie flags, argon2id storage, identical login errors, rotation, **reuse detection**, logout (10 tests)                                                                                                                                                                                                                                                                                                                                                                          |
+| Tenancy and RBAC e2e          | Jest + Supertest   | Outsiders get 404 on all 18 business route groups; cross-tenant postings, invoices and payment allocations rejected; the role permissions table; last-owner protection (32 tests)                                                                                                                                                                                                                                                                                                               |
+| Ledger e2e                    | Jest + Supertest   | VAT posting, 0.1 + 0.2, every validation error, trial balance and as-of date, reversals, DB blocks tampering, idempotency replay/reuse/release, pagination, audit completeness (19 tests)                                                                                                                                                                                                                                                                                                       |
+| Ledger properties             | **fast-check**     | 20 random sequences of postings and reversals per run: trial balance always balances and matches an independent model to the cent                                                                                                                                                                                                                                                                                                                                                               |
+| Templates and health          | Jest               | Chart-of-accounts invariants for every business type; health endpoints (18 tests)                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Intelligence                  | Pytest             | Health and engine registry (2 tests)                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Models 🗓️                     | Pytest + notebooks | Backtests and metrics compared with baselines                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| Browser end-to-end 🗓️         | Playwright         | Sign up → invoice → payment → dashboard                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 **No Docker needed for tests.** Jest's global setup starts PGlite (Postgres compiled to
 WebAssembly) behind a TCP socket and applies the real Prisma migrations. Every e2e test then
@@ -1005,45 +1054,58 @@ exercises HTTP → NestJS → Prisma → Postgres, triggers included.
 
 ### 17.2 Endpoints ✅
 
-| Method             | Path (under `/api/v1`)                                         | Permission                                                               | Notes                                                              |
-| ------------------ | -------------------------------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------ |
-| POST               | `/auth/register`                                               | public                                                                   | Sets refresh cookie; 10/min                                        |
-| POST               | `/auth/login`                                                  | public                                                                   | Sets refresh cookie; 10/min                                        |
-| POST               | `/auth/refresh`                                                | public (cookie)                                                          | Rotates the refresh token                                          |
-| POST               | `/auth/logout`                                                 | public (cookie)                                                          | Revokes the session                                                |
-| GET                | `/auth/me`                                                     | signed in                                                                | User + businesses and roles                                        |
-| POST               | `/businesses`                                                  | signed in                                                                | Creator becomes OWNER; chart of accounts seeded                    |
-| GET                | `/businesses`                                                  | signed in                                                                | Businesses you belong to                                           |
-| GET / PATCH        | `/businesses/:businessId`                                      | `business.view` / `business.manage`                                      | Base currency and type are fixed                                   |
-| GET / POST         | `/businesses/:businessId/members`                              | `members.view` / `members.manage`                                        | Add an existing user by email                                      |
-| PATCH / DELETE     | `/businesses/:businessId/members/:memberId`                    | `members.manage`                                                         | The last owner is protected                                        |
-| GET / POST         | `/businesses/:businessId/accounts`                             | `accounts.view` / `accounts.manage`                                      | `?type=&includeInactive=`                                          |
-| GET / PATCH        | `/businesses/:businessId/accounts/:accountId`                  | `accounts.view` / `accounts.manage`                                      | System accounts cannot be deactivated                              |
-| POST               | `/businesses/:businessId/journal-entries`                      | `ledger.post`                                                            | Idempotent                                                         |
-| GET                | `/businesses/:businessId/journal-entries`                      | `ledger.view`                                                            | `?from=&to=&accountId=&sourceType=&cursor=&limit=`                 |
-| GET                | `/businesses/:businessId/journal-entries/:entryId`             | `ledger.view`                                                            |                                                                    |
-| POST               | `/businesses/:businessId/journal-entries/:entryId/reverse`     | `ledger.post`                                                            | Idempotent; `{ date?, memo? }`                                     |
-| GET                | `/businesses/:businessId/reports/trial-balance`                | `reports.view`                                                           | `?asOf=YYYY-MM-DD`                                                 |
-| GET                | `/businesses/:businessId/audit-logs`                           | `audit.view`                                                             | `?entityType=&cursor=&limit=`                                      |
-| GET / POST         | `/businesses/:businessId/customers` (and `/suppliers`)         | `contacts.view` / `contacts.manage`                                      | `?search=&includeInactive=`                                        |
-| GET / PATCH        | `/businesses/:businessId/customers/:id` (and `/suppliers/:id`) | `contacts.view` / `contacts.manage`                                      | Deactivate with `{ "isActive": false }`                            |
-| GET / POST / PATCH | `/businesses/:businessId/tax-codes`                            | `accounts.view` / `tax.manage`                                           | Rates are fractions, e.g. `"0.18"`                                 |
-| GET / POST         | `/businesses/:businessId/invoices`                             | `sales.view` / `sales.manage`                                            | Create a draft; list `?status=&customerId=&overdue=true&from=&to=` |
-| GET / PUT / DELETE | `/businesses/:businessId/invoices/:id`                         | `sales.view` / `sales.manage`                                            | PUT and DELETE are for drafts only                                 |
-| POST               | `/businesses/:businessId/invoices/:id/issue`                   | `sales.manage`                                                           | Numbers and posts it; idempotent                                   |
-| POST               | `/businesses/:businessId/invoices/:id/void`                    | `sales.void`                                                             | `{ reason, date? }`; unpaid invoices only                          |
-| GET                | `/businesses/:businessId/invoices/:id/pdf`                     | `sales.view`                                                             | `application/pdf`                                                  |
-| GET / POST         | `/businesses/:businessId/bills`                                | `purchases.view` / `purchases.manage`                                    | Draft; `reference` = the supplier's invoice number                 |
-| GET / PUT / DELETE | `/businesses/:businessId/bills/:id`                            | `purchases.view` / `purchases.manage`                                    | Drafts only for PUT and DELETE                                     |
-| POST               | `/businesses/:businessId/bills/:id/approve` and `/void`        | `purchases.manage` / `purchases.void`                                    | Approve posts it to AP                                             |
-| GET / POST         | `/businesses/:businessId/payments`                             | `payments.view` + `sales.manage` (received) or `purchases.manage` (made) | Fully allocated to invoices or bills; idempotent                   |
-| GET / POST         | `/businesses/:businessId/payments/:id` and `/void`             | `payments.view` / `sales.void` or `purchases.void`                       | Voiding reopens the documents                                      |
-| GET / POST         | `/businesses/:businessId/expenses` (`/:id`, `/:id/void`)       | `purchases.view` / `purchases.manage` / `purchases.void`                 | `total` is tax-inclusive                                           |
-| GET                | `/businesses/:businessId/reports/ar-aging` and `/ap-aging`     | `reports.view`                                                           | `?asOf=`; includes `ledger.reconciled`                             |
-| GET                | `/businesses/:businessId/reports/profit-and-loss`              | `reports.view`                                                           | `?from=&to=&compare=true`                                          |
-| GET                | `/businesses/:businessId/reports/balance-sheet`                | `reports.view`                                                           | `?asOf=`; includes `balanced`                                      |
-| GET                | `/businesses/:businessId/reports/cash-flow`                    | `reports.view`                                                           | `?from=&to=`; direct method; includes `reconciled`                 |
-| GET                | `/businesses/:businessId/dashboard`                            | `reports.view`                                                           | `?month=YYYY-MM` (default: latest month with trading activity)     |
+| Method                      | Path (under `/api/v1`)                                               | Permission                                                               | Notes                                                                        |
+| --------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------- |
+| POST                        | `/auth/register`                                                     | public                                                                   | Sets refresh cookie; 10/min                                                  |
+| POST                        | `/auth/login`                                                        | public                                                                   | Sets refresh cookie; 10/min                                                  |
+| POST                        | `/auth/refresh`                                                      | public (cookie)                                                          | Rotates the refresh token                                                    |
+| POST                        | `/auth/logout`                                                       | public (cookie)                                                          | Revokes the session                                                          |
+| GET                         | `/auth/me`                                                           | signed in                                                                | User + businesses and roles                                                  |
+| POST                        | `/businesses`                                                        | signed in                                                                | Creator becomes OWNER; chart of accounts seeded                              |
+| GET                         | `/businesses`                                                        | signed in                                                                | Businesses you belong to                                                     |
+| GET / PATCH                 | `/businesses/:businessId`                                            | `business.view` / `business.manage`                                      | Base currency and type are fixed                                             |
+| GET / POST                  | `/businesses/:businessId/members`                                    | `members.view` / `members.manage`                                        | Add an existing user by email                                                |
+| PATCH / DELETE              | `/businesses/:businessId/members/:memberId`                          | `members.manage`                                                         | The last owner is protected                                                  |
+| GET / POST                  | `/businesses/:businessId/accounts`                                   | `accounts.view` / `accounts.manage`                                      | `?type=&includeInactive=`                                                    |
+| GET / PATCH                 | `/businesses/:businessId/accounts/:accountId`                        | `accounts.view` / `accounts.manage`                                      | System accounts cannot be deactivated                                        |
+| POST                        | `/businesses/:businessId/journal-entries`                            | `ledger.post`                                                            | Idempotent                                                                   |
+| GET                         | `/businesses/:businessId/journal-entries`                            | `ledger.view`                                                            | `?from=&to=&accountId=&sourceType=&cursor=&limit=`                           |
+| GET                         | `/businesses/:businessId/journal-entries/:entryId`                   | `ledger.view`                                                            |                                                                              |
+| POST                        | `/businesses/:businessId/journal-entries/:entryId/reverse`           | `ledger.post`                                                            | Idempotent; `{ date?, memo? }`                                               |
+| GET                         | `/businesses/:businessId/reports/trial-balance`                      | `reports.view`                                                           | `?asOf=YYYY-MM-DD`                                                           |
+| GET                         | `/businesses/:businessId/audit-logs`                                 | `audit.view`                                                             | `?entityType=&cursor=&limit=`                                                |
+| GET / POST                  | `/businesses/:businessId/customers` (and `/suppliers`)               | `contacts.view` / `contacts.manage`                                      | `?search=&includeInactive=`                                                  |
+| GET / PATCH                 | `/businesses/:businessId/customers/:id` (and `/suppliers/:id`)       | `contacts.view` / `contacts.manage`                                      | Deactivate with `{ "isActive": false }`                                      |
+| GET / POST / PATCH          | `/businesses/:businessId/tax-codes`                                  | `accounts.view` / `tax.manage`                                           | Rates are fractions, e.g. `"0.18"`                                           |
+| GET / POST                  | `/businesses/:businessId/invoices`                                   | `sales.view` / `sales.manage`                                            | Create a draft; list `?status=&customerId=&overdue=true&from=&to=`           |
+| GET / PUT / DELETE          | `/businesses/:businessId/invoices/:id`                               | `sales.view` / `sales.manage`                                            | PUT and DELETE are for drafts only                                           |
+| POST                        | `/businesses/:businessId/invoices/:id/issue`                         | `sales.manage`                                                           | Numbers and posts it; idempotent                                             |
+| POST                        | `/businesses/:businessId/invoices/:id/void`                          | `sales.void`                                                             | `{ reason, date? }`; unpaid invoices only                                    |
+| GET                         | `/businesses/:businessId/invoices/:id/pdf`                           | `sales.view`                                                             | `application/pdf`                                                            |
+| GET / POST                  | `/businesses/:businessId/bills`                                      | `purchases.view` / `purchases.manage`                                    | Draft; `reference` = the supplier's invoice number                           |
+| GET / PUT / DELETE          | `/businesses/:businessId/bills/:id`                                  | `purchases.view` / `purchases.manage`                                    | Drafts only for PUT and DELETE                                               |
+| POST                        | `/businesses/:businessId/bills/:id/approve` and `/void`              | `purchases.manage` / `purchases.void`                                    | Approve posts it to AP                                                       |
+| GET / POST                  | `/businesses/:businessId/payments`                                   | `payments.view` + `sales.manage` (received) or `purchases.manage` (made) | Fully allocated to invoices or bills; idempotent                             |
+| GET / POST                  | `/businesses/:businessId/payments/:id` and `/void`                   | `payments.view` / `sales.void` or `purchases.void`                       | Voiding reopens the documents                                                |
+| GET / POST                  | `/businesses/:businessId/expenses` (`/:id`, `/:id/void`)             | `purchases.view` / `purchases.manage` / `purchases.void`                 | `total` is tax-inclusive                                                     |
+| GET                         | `/businesses/:businessId/reports/ar-aging` and `/ap-aging`           | `reports.view`                                                           | `?asOf=`; includes `ledger.reconciled`                                       |
+| GET                         | `/businesses/:businessId/reports/profit-and-loss`                    | `reports.view`                                                           | `?from=&to=&compare=true`                                                    |
+| GET                         | `/businesses/:businessId/reports/balance-sheet`                      | `reports.view`                                                           | `?asOf=`; includes `balanced`                                                |
+| GET                         | `/businesses/:businessId/reports/cash-flow`                          | `reports.view`                                                           | `?from=&to=`; direct method; includes `reconciled`                           |
+| GET                         | `/businesses/:businessId/dashboard`                                  | `reports.view`                                                           | `?month=YYYY-MM` (default: latest month with trading activity)               |
+| POST                        | `/businesses/:businessId/bank-imports`                               | `imports.manage`                                                         | multipart `file` + `bankAccountId`; same file twice → `409 DUPLICATE_IMPORT` |
+| GET                         | `/businesses/:businessId/bank-imports` (`/:id`)                      | `imports.view`                                                           | Summary: counts by status, totals, period; `preview` when mapping is needed  |
+| PUT                         | `/businesses/:businessId/bank-imports/:id/mapping`                   | `imports.manage`                                                         | Re-read the file with a column mapping (before anything is posted)           |
+| GET                         | `/businesses/:businessId/bank-imports/:id/rows`                      | `imports.view`                                                           | `?status=PENDING\|READY\|DUPLICATE\|SKIPPED\|POSTED`                         |
+| PATCH                       | `/businesses/:businessId/bank-imports/:id/rows/:rowId`               | `imports.manage`                                                         | `{ decision: ACCOUNT\|INVOICE\|BILL\|SKIP\|CLEAR, remember? }`               |
+| POST                        | `/businesses/:businessId/bank-imports/:id/rows/bulk` and `/commit`   | `imports.manage`                                                         | Commit posts every READY row; safe to retry                                  |
+| DELETE                      | `/businesses/:businessId/bank-imports/:id`                           | `imports.manage`                                                         | Only if nothing was posted                                                   |
+| GET / POST / PATCH / DELETE | `/businesses/:businessId/classification-rules`                       | `imports.view` / `imports.manage`                                        | Pattern, match type, direction, account, priority                            |
+| GET / POST / PATCH          | `/businesses/:businessId/recurring-templates` (`/:id`)               | `ledger.view` / `recurring.manage`                                       | `EXPENSE` or `JOURNAL` payload                                               |
+| POST                        | `/businesses/:businessId/recurring-templates/:id/run` and `/run-due` | `recurring.manage`                                                       | `?asOf=`; idempotent                                                         |
+| GET                         | `/businesses/:businessId/recurring-templates/upcoming`               | `ledger.view`                                                            | `?days=90`; includes overdue occurrences and `cashImpact`                    |
+| POST / GET                  | `/businesses/:businessId/attachments`                                | `attachments.manage` / `attachments.view`                                | multipart `file`, `entityType`, `entityId`; list `?entityType=&entityId=`    |
+| GET / DELETE                | `/businesses/:businessId/attachments/:id/download` and `/:id`        | `attachments.view` / `attachments.manage`                                |                                                                              |
 
 **Example: post a VAT sale**
 
@@ -1107,7 +1169,13 @@ An unbalanced version returns:
   - [x] Web app: sign-in with silent session restore, business picker, dashboard, statements, aging
   - [x] Charts built to the dataviz method (validated palette, both themes, table views)
   - [x] Tests tie every statement to the trial balance and to each other
-- [ ] **Phase 4: Data ingestion** (week 7): bank CSV import, duplicate detection, rule-based classification, receipts, recurring templates
+- [x] **Phase 4: Data ingestion** (week 7)
+  - [x] Bank CSV import: layout detection, staged rows, mapping editor, commit through existing services
+  - [x] Duplicate detection: same file, earlier imports, already in the ledger (±3 days)
+  - [x] Classification v1: rules, invoice/bill matching, history, Sri Lankan keywords; "remember" learns
+  - [x] Recurring templates (expense and journal), idempotent runs, upcoming cash impact
+  - [x] Receipt attachments with content sniffing and tenant checks
+  - [x] Web review UI; generator exports bank statements
 - [ ] **Phase 5: Intelligence v1** (weeks 8–9): BullMQ jobs, hybrid forecast + backtest, anomalies, ML classifier, health score
 - [ ] **Phase 6: Simulator and v2 models** (week 10): scenarios; SARIMA/XGBoost and Isolation Forest compared against v1
 - [ ] **Phase 7: Hardening** (week 11): tenant/RBAC tests that try to break access, rate limiting, report emails, Playwright end-to-end
@@ -1118,14 +1186,15 @@ An unbalanced version returns:
 
 ## 19. Architecture decision records
 
-| ADR                                                     | Decision                                                                            |
-| ------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| [0001](docs/adr/0001-architecture.md)                   | Modular monolith + separate intelligence service; pnpm/Turborepo monorepo           |
-| [0002](docs/adr/0002-double-entry-ledger.md)            | Double-entry ledger as the single source of truth; rules enforced by the database   |
-| [0003](docs/adr/0003-stateless-intelligence-service.md) | Stateless intelligence service with no database access                              |
-| [0004](docs/adr/0004-authentication-and-tenancy.md)     | Authentication, rotating sessions and the fail-closed tenant access guard           |
-| [0005](docs/adr/0005-documents-on-the-ledger.md)        | Invoices, bills, payments and expenses as documents posting to the ledger           |
-| [0006](docs/adr/0006-financial-statements.md)           | Statements from one ledger aggregation; no closing entries; direct-method cash flow |
+| ADR                                                     | Decision                                                                                                     |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| [0001](docs/adr/0001-architecture.md)                   | Modular monolith + separate intelligence service; pnpm/Turborepo monorepo                                    |
+| [0002](docs/adr/0002-double-entry-ledger.md)            | Double-entry ledger as the single source of truth; rules enforced by the database                            |
+| [0003](docs/adr/0003-stateless-intelligence-service.md) | Stateless intelligence service with no database access                                                       |
+| [0004](docs/adr/0004-authentication-and-tenancy.md)     | Authentication, rotating sessions and the fail-closed tenant access guard                                    |
+| [0005](docs/adr/0005-documents-on-the-ledger.md)        | Invoices, bills, payments and expenses as documents posting to the ledger                                    |
+| [0006](docs/adr/0006-financial-statements.md)           | Statements from one ledger aggregation; no closing entries; direct-method cash flow                          |
+| [0007](docs/adr/0007-bank-import-and-classification.md) | Staged bank imports, three kinds of duplicate detection, classification v1, recurring templates, attachments |
 
 ## 20. Contributing conventions
 

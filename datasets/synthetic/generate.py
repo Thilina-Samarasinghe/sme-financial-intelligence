@@ -11,6 +11,7 @@ files for evaluating the intelligence engines:
     out/<profile>-transactions.csv   every posted line (date, memo, account, debit, credit)
     out/<profile>-anomalies.csv      planted anomalies with their ground-truth labels
     out/<profile>-documents.csv      invoices/bills with actual payment dates (collection ground truth)
+    out/<profile>-bank-statement.csv with --bank-statement N: the last N months as a bank CSV, to try the importer
 
 Usage (API must be running):
     uv run datasets/synthetic/generate.py --profile cafe
@@ -480,6 +481,67 @@ class Api:
         return r
 
 
+# ---------------------------------------------------------------------------
+# Bank statement export (for trying the Phase 4 importer)
+# ---------------------------------------------------------------------------
+
+#: Generator memo prefix -> bank-style narration (what a Sri Lankan bank prints).
+NARRATIONS: list[tuple[str, str]] = [
+    ("Daily sales", "POS SETTLEMENT VISA/MC {seq}"),
+    ("Cash deposited to bank", "CDM CASH DEPOSIT KANDY"),
+    ("Shop rent", "SLIPS TRF SHOP RENT {mon}"),
+    ("CEB electricity bill", "CEB BILL PMT 0412345678"),
+    ("Dialog fibre broadband", "DIALOG FIBRE 0112345678"),
+    ("SLT Mobitel broadband", "SLT MOBITEL BROADBAND 0812345678"),
+    ("NWSDB water bill", "NWSDB WATER BILL 1234"),
+    ("Stock purchase - Keells wholesale", "KEELLS WHOLESALE POS PURCHASE"),
+    ("Stock purchase - Cargills supplier", "CARGILLS FOOD CITY POS PURCHASE"),
+    ("Stock purchase - Pettah wholesale", "CEFT DR PETTAH WHOLESALE TRADERS"),
+    ("Stock purchase - Local farm produce", "SLIPS TRF LOCAL FARM PRODUCE"),
+    ("Payroll", "SALARY TRANSFER BATCH {mon}"),
+    ("EPF and ETF remittance", "EPF ETF REMITTANCE"),
+    ("Card payment fees", "MERCHANT COMMISSION CHARGES"),
+    ("PickMe / Uber", "PICKME TRIP {seq}"),
+    ("Facebook and Instagram ads", "FACEBOOK ADS META"),
+    ("Emergency equipment repair", "SLIPS TRF K M ENGINEERING"),
+    ("Bank service charges", "SERVICE CHARGE"),
+    ("Kitchen supplies", "ARPICO SUPER CENTRE POS PURCHASE"),
+    ("Shopping bags and packaging", "SLIPS TRF PACKWELL LANKA"),
+    ("VAT return", "IRD VAT PAYMENT"),
+]
+
+
+def write_bank_statement(entries: list[Entry], path: Path, months: int, end: date) -> tuple[int, Decimal]:
+    """Bank-account lines of the last `months` months as a Commercial Bank style CSV with a running balance."""
+    start = add_months(end, -months)
+    balance = sum(
+        (dr - cr for e in entries if e.day < start for code, dr, cr in e.lines if code == "1100"),
+        Decimal(0),
+    )
+    out = [
+        "Commercial Bank of Ceylon PLC",
+        f"Account No: 1000123456,Statement period {start:%d/%m/%Y} - {add_months(end, 0) - timedelta(days=1):%d/%m/%Y}",
+        "Txn Date,Value Date,Description,Cheque No,Withdrawals,Deposits,Balance",
+        f"{start:%d/%m/%Y},{start:%d/%m/%Y},Opening Balance,,,,\"{balance:,.2f}\"",
+    ]
+    seq = 1000
+    count = 0
+    for e in sorted((e for e in entries if start <= e.day < end), key=lambda e: e.day):
+        net = sum((dr - cr for code, dr, cr in e.lines if code == "1100"), Decimal(0))
+        if net == 0 or e.memo == "Opening balances":
+            continue
+        template = next((n for prefix, n in NARRATIONS if e.memo.startswith(prefix)), e.memo.upper())
+        seq += 1
+        narration = template.format(seq=seq, mon=f"{e.day:%b}".upper())
+        balance += net
+        wd = f"\"{-net:,.2f}\"" if net < 0 else ""
+        dep = f"\"{net:,.2f}\"" if net > 0 else ""
+        out.append(f"{e.day:%d/%m/%Y},{e.day:%d/%m/%Y},{narration},,{wd},{dep},\"{balance:,.2f}\"")
+        count += 1
+    path.write_text("\r\n".join(out) + "\r\n", encoding="utf-8")
+    return count, balance
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--profile", choices=sorted(PROFILES), default="cafe")
@@ -491,6 +553,7 @@ def main() -> int:
     p.add_argument("--password", default="demo-password-123")
     p.add_argument("--dry-run", action="store_true", help="generate files only, do not call the API")
     p.add_argument("--business-name", help="seed into a business with this name instead of the profile default")
+    p.add_argument("--bank-statement", type=int, metavar="MONTHS", help="only write out/<profile>-bank-statement.csv covering the last MONTHS months (no API calls)")
     args = p.parse_args()
 
     profile = PROFILES[args.profile]
@@ -504,6 +567,13 @@ def main() -> int:
     for e in entries:  # guard: every generated entry must balance
         credits = sum((c for _, _, c in e.lines), Decimal(0))
         assert e.total() == credits, f"generator bug: unbalanced entry {e.memo}"
+
+    if args.bank_statement:
+        OUT_DIR.mkdir(exist_ok=True)
+        path = OUT_DIR / f"{profile.key}-bank-statement.csv"
+        n, closing = write_bank_statement(entries, path, args.bank_statement, add_months(start, args.months))
+        print(f"Wrote {path}: {n} transactions, closing balance {closing:,.2f}")
+        return 0
 
     invoices = [d for d in documents if d.kind == "invoice"]
     bills = [d for d in documents if d.kind == "bill"]

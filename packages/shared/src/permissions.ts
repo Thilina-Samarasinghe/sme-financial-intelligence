@@ -27,6 +27,12 @@ export const ROLE_PERMISSIONS = {
   'purchases.void': ['OWNER', 'ACCOUNTANT'],
   /** Recording and voiding payments additionally needs sales.* or purchases.* for the direction. */
   'payments.view': ['OWNER', 'ACCOUNTANT', 'STAFF', 'VIEWER'],
+  /** Bank imports post to the ledger, so managing them is for owners and accountants. */
+  'imports.view': ['OWNER', 'ACCOUNTANT', 'STAFF'],
+  'imports.manage': ['OWNER', 'ACCOUNTANT'],
+  'recurring.manage': ['OWNER', 'ACCOUNTANT'],
+  'attachments.view': ['OWNER', 'ACCOUNTANT', 'STAFF', 'VIEWER'],
+  'attachments.manage': ['OWNER', 'ACCOUNTANT', 'STAFF'],
   'reports.view': ['OWNER', 'ACCOUNTANT', 'STAFF', 'VIEWER'],
   'intelligence.view': ['OWNER', 'ACCOUNTANT', 'VIEWER'],
   'intelligence.run': ['OWNER', 'ACCOUNTANT'],

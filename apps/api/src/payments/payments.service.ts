@@ -96,11 +96,21 @@ export class PaymentsService {
   ) {}
 
   async create(ctx: Ctx, input: PaymentInput) {
+    const { id } = await this.prisma.$transaction((tx) => this.createIn(tx, ctx, input));
+    return this.get(ctx, id);
+  }
+
+  /** Records it inside the caller's transaction (used by bank imports). */
+  async createIn(
+    tx: Prisma.TransactionClient,
+    ctx: Ctx,
+    input: PaymentInput,
+  ): Promise<{ id: string; journalEntryId: string }> {
     const id = randomUUID();
     const received = input.direction === 'RECEIVED';
     const c = ctx.currency;
 
-    await this.prisma.$transaction(async (tx) => {
+    {
       await assertSettlementAccount(tx, ctx.businessId, input.accountId, 'accountId');
       const partyId = (received ? input.customerId : input.supplierId)!;
       const party = received
@@ -247,8 +257,8 @@ export class PaymentsService {
         after: { amount: total, allocations: input.allocations, journalEntryId: entry.id },
         ip: ctx.ip,
       });
-    });
-    return this.get(ctx, id);
+      return { id, journalEntryId: entry.id };
+    }
   }
 
   /** Voids a payment: reverses its entry and gives the balance back to its documents. */

@@ -26,3 +26,7 @@ Thumbs.db
 .pglite/
 .pglite-*/
 datasets/synthetic/out/
+
+# uploaded attachments (local storage)
+apps/api/storage/
+apps/api/.test-storage/

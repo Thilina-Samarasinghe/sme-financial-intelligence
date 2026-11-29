@@ -4,6 +4,7 @@ export * from './schemas/auth';
 export * from './schemas/business';
 export * from './schemas/ledger';
 export * from './schemas/documents';
+export * from './schemas/ingestion';
 export * from './documents';
 export * from './reports';
 export * from './ratios';
