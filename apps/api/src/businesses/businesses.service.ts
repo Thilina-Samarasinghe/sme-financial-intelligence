@@ -5,6 +5,7 @@ import { AuditService } from '../audit/audit.service';
 import { AppError } from '../common/app-error';
 import type { ActorContext } from '../common/request-context';
 import { PrismaService } from '../prisma/prisma.service';
+import { seedTaxCodes } from '../tax/tax.service';
 
 @Injectable()
 export class BusinessesService {
@@ -31,6 +32,7 @@ export class BusinessesService {
           description: a.description ?? null,
         })),
       });
+      await seedTaxCodes(tx, business.id);
 
       await this.audit.record(tx, {
         businessId: business.id,

@@ -10,6 +10,7 @@ files for evaluating the intelligence engines:
 
     out/<profile>-transactions.csv   every posted line (date, memo, account, debit, credit)
     out/<profile>-anomalies.csv      planted anomalies with their ground-truth labels
+    out/<profile>-documents.csv      invoices/bills with actual payment dates (collection ground truth)
 
 Usage (API must be running):
     uv run datasets/synthetic/generate.py --profile cafe
@@ -36,6 +37,8 @@ from pathlib import Path
 import httpx
 
 OUT_DIR = Path(__file__).parent / "out"
+#: Part of every Idempotency-Key. Bump when generated data changes, so old keys are never reused.
+GENERATOR_VERSION = "v2"
 TWO_PLACES = Decimal("0.01")
 
 
@@ -65,6 +68,16 @@ class Profile:
     fixed_monthly: dict[str, tuple[float, int, str]] = field(default_factory=dict)  # code -> (amount, day, memo)
     opening_bank: float = 1_500_000
     opening_equipment: float = 2_500_000
+    # --- Phase 2 documents ---------------------------------------------------
+    vat_registered: bool = False
+    vat_no: str | None = None
+    #: Share of stock bought on credit from the main supplier (monthly bill) instead of paid on the spot.
+    credit_purchase_share: float = 0.0
+    main_supplier: str = ""
+    supplier_terms: int = 30
+    #: B2B customers: (name, payment terms days, behaviour, min invoice, max invoice, days between invoices)
+    b2b: tuple[tuple[str, int, str, float, float, int], ...] = ()
+    b2b_item: str = "Goods"
 
 
 PROFILES: dict[str, Profile] = {
@@ -87,6 +100,16 @@ PROFILES: dict[str, Profile] = {
             "6450": (14_500, 8, "Kitchen supplies"),
             "6600": (850, 28, "Bank service charges"),
         },
+        credit_purchase_share=0.25,
+        main_supplier="Lanka Fresh Produce Suppliers",
+        supplier_terms=30,
+        b2b=(
+            ("Ceylon Tech Park - Office Catering", 30, "prompt", 35_000, 90_000, 14),
+            ("Colombo Events & Co", 30, "late", 60_000, 180_000, 21),
+            ("Lotus Hotels Group", 45, "very_late", 40_000, 120_000, 30),
+            ("Sunrise Language School", 15, "partial", 20_000, 45_000, 14),
+        ),
+        b2b_item="Catering service",
     ),
     "retail": Profile(
         key="retail",
@@ -107,6 +130,18 @@ PROFILES: dict[str, Profile] = {
             "6510": (18_000, 9, "Shopping bags and packaging"),
             "6600": (650, 28, "Bank service charges"),
         },
+        vat_registered=True,
+        vat_no="174523981-7000",
+        credit_purchase_share=0.45,
+        main_supplier="Ceylon Wholesale Distributors",
+        supplier_terms=45,
+        b2b=(
+            ("Hill Country Hotel", 30, "prompt", 80_000, 220_000, 14),
+            ("Kandy City Hospital Canteen", 30, "late", 60_000, 150_000, 14),
+            ("Peradeniya Boarding House", 30, "very_late", 30_000, 90_000, 21),
+            ("Temple Road Bakery", 14, "partial", 25_000, 70_000, 10),
+        ),
+        b2b_item="Wholesale groceries",
     ),
 }
 
@@ -151,7 +186,14 @@ def month_days(year: int, month: int) -> int:
     return calendar.monthrange(year, month)[1]
 
 
-def generate(profile: Profile, start: date, months: int, rng: random.Random) -> list[Entry]:
+@dataclass
+class MonthStats:
+    net_sales: dict[tuple[int, int], Decimal] = field(default_factory=dict)
+    output_vat: dict[tuple[int, int], Decimal] = field(default_factory=dict)
+    input_vat: dict[tuple[int, int], Decimal] = field(default_factory=dict)
+
+
+def generate(profile: Profile, start: date, months: int, rng: random.Random, stats: MonthStats) -> list[Entry]:
     entries: list[Entry] = [
         Entry(
             start,
@@ -186,21 +228,29 @@ def generate(profile: Profile, start: date, months: int, rng: random.Random) -> 
             anomaly = "sales_drop"  # e.g. power cut, closed most of the day
         card = money(sales * Decimal(str(profile.card_share)))
         cash = sales - card
+        # Shelf prices include VAT for a VAT-registered shop: split out the output tax.
+        net = money(sales / Decimal("1.18")) if profile.vat_registered else sales
+        vat = sales - net
+        credit_lines = [("4000", Decimal(0), net)] + ([("2100", Decimal(0), vat)] if vat else [])
         entries.append(
             Entry(
                 d,
                 f"Daily sales {d.isoformat()}",
-                [("1000", cash, Decimal(0)), ("1100", card, Decimal(0)), ("4000", Decimal(0), sales)],
+                [("1000", cash, Decimal(0)), ("1100", card, Decimal(0)), *credit_lines],
                 anomaly,
             )
         )
+        month_key = (d.year, d.month)
+        stats.net_sales[month_key] = stats.net_sales.get(month_key, Decimal(0)) + net
+        stats.output_vat[month_key] = stats.output_vat.get(month_key, Decimal(0)) + vat
         cash_on_hand += cash
-        sales_since_purchase += sales
+        sales_since_purchase += net
         month_card_sales += card
 
-        # --- Stock purchases every 2-4 days ---------------------------------
+        # --- Stock purchases every 2-4 days (the credit share is billed monthly instead) ---
         if rng.random() < 0.35:
-            cost = money(sales_since_purchase * Decimal(str(profile.cost_of_sales_ratio)) * Decimal(str(rng.uniform(0.92, 1.08))))
+            spot_share = Decimal(str(1 - profile.credit_purchase_share))
+            cost = money(sales_since_purchase * Decimal(str(profile.cost_of_sales_ratio)) * spot_share * Decimal(str(rng.uniform(0.92, 1.08))))
             supplier = rng.choice(["Keells wholesale", "Cargills supplier", "Pettah wholesale", "Local farm produce"])
             entries.append(simple(d, f"Stock purchase - {supplier}", profile.cost_account, "1100", cost))
             sales_since_purchase = Decimal(0)
@@ -280,6 +330,109 @@ def generate(profile: Profile, start: date, months: int, rng: random.Random) -> 
     return entries
 
 
+@dataclass
+class DocPayment:
+    day: date
+    amount: Decimal
+
+
+@dataclass
+class Document:
+    """An invoice (to a B2B customer) or a bill (from the main supplier), with its future payments."""
+
+    kind: str  # "invoice" | "bill"
+    party: str
+    terms: int
+    day: date
+    lines: list[tuple[str, str, Decimal]]  # (description, quantity, unit price)
+    behaviour: str
+    payments: list[DocPayment]
+    reference: str | None = None
+
+    def subtotal(self) -> Decimal:
+        return sum((money(Decimal(q) * p) for _, q, p in self.lines), Decimal(0))
+
+
+#: Days after the due date a customer actually pays: (mean, standard deviation).
+PAYMENT_DELAY = {"prompt": (0, 4), "late": (25, 8), "very_late": (65, 15)}
+
+
+def generate_documents(profile: Profile, start: date, months: int, rng: random.Random, stats: MonthStats) -> list[Document]:
+    """B2B invoices with realistic payment behaviour, and monthly credit bills from the main supplier."""
+    end = add_months(start, months)
+    vat = Decimal("0.18") if profile.vat_registered else Decimal(0)
+    docs: list[Document] = []
+
+    def pay_on(due: date, issued: date, mean: float, sd: float) -> date:
+        return max(issued, due + timedelta(days=round(rng.gauss(mean, sd))))
+
+    for name, terms, behaviour, lo, hi, every in profile.b2b:
+        d = start + timedelta(days=rng.randint(3, every))
+        while d < end:
+            subtotal = money(rng.uniform(lo, hi))
+            qty = rng.randint(1, 12)
+            lines = [(f"{profile.b2b_item} ({d:%b %Y})", str(qty), money(subtotal / qty))]
+            doc = Document("invoice", name, terms, d, lines, behaviour, [])
+            total = doc.subtotal() + money(doc.subtotal() * vat)
+            due = d + timedelta(days=terms)
+            if behaviour == "partial":
+                first = money(total * Decimal("0.5"))
+                doc.payments = [
+                    DocPayment(pay_on(due, d, 5, 3), first),
+                    DocPayment(pay_on(due, d, 40, 10), total - first),
+                ]
+            else:
+                mean, sd = PAYMENT_DELAY[behaviour]
+                doc.payments = [DocPayment(pay_on(due, d, mean, sd), total)]
+            doc.payments = sorted((p for p in doc.payments if p.day < end), key=lambda p: p.day)
+            key = (d.year, d.month)
+            stats.output_vat[key] = stats.output_vat.get(key, Decimal(0)) + money(doc.subtotal() * vat)
+            docs.append(doc)
+            d += timedelta(days=every + rng.randint(-2, 2))
+
+    if profile.credit_purchase_share and profile.main_supplier:
+        m = add_months(start, 1)
+        while m < end:
+            prev = add_months(m, -1)
+            base = stats.net_sales.get((prev.year, prev.month), Decimal(0))
+            subtotal = money(base * Decimal(str(profile.cost_of_sales_ratio * profile.credit_purchase_share)))
+            if subtotal > 0:
+                day = m + timedelta(days=2)
+                doc = Document(
+                    "bill", profile.main_supplier, profile.supplier_terms, day,
+                    [(f"Stock on credit {prev:%B %Y}", "1", subtotal)], "prompt", [],
+                    reference=f"{profile.main_supplier[:4].upper()}-{prev:%Y%m}",
+                )
+                total = subtotal + money(subtotal * vat)
+                paid = pay_on(day + timedelta(days=profile.supplier_terms), day, 0, 3)
+                doc.payments = [DocPayment(paid, total)] if paid < end else []
+                key = (day.year, day.month)
+                stats.input_vat[key] = stats.input_vat.get(key, Decimal(0)) + money(subtotal * vat)
+                docs.append(doc)
+            m = add_months(m, 1)
+    return docs
+
+
+def vat_settlements(start: date, months: int, stats: MonthStats) -> list[Entry]:
+    """Monthly VAT return paid on the 20th: output VAT minus recoverable input VAT of the previous month."""
+    end = add_months(start, months)
+    entries: list[Entry] = []
+    m = add_months(start, 1)
+    while m < end:
+        prev = add_months(m, -1)
+        out = stats.output_vat.get((prev.year, prev.month), Decimal(0))
+        inp = stats.input_vat.get((prev.year, prev.month), Decimal(0))
+        if out or inp:
+            net = out - inp
+            lines = [("2100", out, Decimal(0))] if out else []
+            if inp:
+                lines.append(("1500", Decimal(0), inp))
+            lines.append(("1100", Decimal(0), net) if net > 0 else ("1100", -net, Decimal(0)))
+            entries.append(Entry(m + timedelta(days=19), f"VAT return {prev:%B %Y} (IRD)", [x for x in lines if x[1] or x[2]]))
+        m = add_months(m, 1)
+    return entries
+
+
 def add_months(d: date, months: int) -> date:
     y, m = divmod(d.month - 1 + months, 12)
     return date(d.year + y, m + 1, 1)
@@ -337,32 +490,61 @@ def main() -> int:
     p.add_argument("--email", default="demo@finsight.lk")
     p.add_argument("--password", default="demo-password-123")
     p.add_argument("--dry-run", action="store_true", help="generate files only, do not call the API")
+    p.add_argument("--business-name", help="seed into a business with this name instead of the profile default")
     args = p.parse_args()
 
     profile = PROFILES[args.profile]
     rng = random.Random(f"{args.seed}:{profile.key}")
     start = args.start or add_months(date.today().replace(day=1), -args.months)
-    entries = generate(profile, start, args.months, rng)
+    stats = MonthStats()
+    entries = generate(profile, start, args.months, rng, stats)
+    documents = generate_documents(profile, start, args.months, rng, stats)
+    entries += vat_settlements(start, args.months, stats)
 
     for e in entries:  # guard: every generated entry must balance
         credits = sum((c for _, _, c in e.lines), Decimal(0))
         assert e.total() == credits, f"generator bug: unbalanced entry {e.memo}"
 
-    print(f"Generated {len(entries)} entries for {profile.name} from {start} ({args.months} months)")
+    invoices = [d for d in documents if d.kind == "invoice"]
+    bills = [d for d in documents if d.kind == "bill"]
+    print(
+        f"Generated {len(entries)} entries, {len(invoices)} invoices and {len(bills)} bills "
+        f"for {profile.name} from {start} ({args.months} months)"
+    )
     OUT_DIR.mkdir(exist_ok=True)
     entry_ids: list[str] = [""] * len(entries)
+    doc_ids: list[str] = [""] * len(documents)
+    name = args.business_name or profile.name
 
     if not args.dry_run:
         api = Api(args.api, args.email, args.password)
         api.authenticate()
         businesses = api.request("GET", "/businesses").json()
-        biz = next((b for b in businesses if b["name"] == profile.name), None)
+        biz = next((b for b in businesses if b["name"] == name), None)
         if biz is None:
-            biz = api.request("POST", "/businesses", json={"name": profile.name, "type": profile.business_type}).json()
+            body = {"name": name, "type": profile.business_type, **({"vatNo": profile.vat_no} if profile.vat_no else {})}
+            biz = api.request("POST", "/businesses", json=body).json()
             print(f"Created business {biz['id']}")
         else:
             print(f"Reusing business {biz['id']}")
-        accounts = {a["code"]: a["id"] for a in api.request("GET", f"/businesses/{biz['id']}/accounts").json()}
+        reused = any(b["id"] == biz["id"] for b in businesses)
+        base = f"/businesses/{biz['id']}"
+        accounts = {a["code"]: a["id"] for a in api.request("GET", f"{base}/accounts").json()}
+        tax_codes = {t["code"]: t["id"] for t in api.request("GET", f"{base}/tax-codes").json()}
+        key_of = lambda *parts: hashlib.sha256("|".join([GENERATOR_VERSION, str(args.seed), profile.key, str(start), *map(str, parts)]).encode()).hexdigest()
+
+        def must(r: httpx.Response, what: str) -> dict:
+            if r.status_code in (200, 201):
+                return r.json()
+            if r.status_code == 422 and "IDEMPOTENCY_KEY_REUSED" in r.text:
+                print(
+                    f"\n{what}: this business was seeded with different data (older generator version or other options).\n"
+                    "Use --business-name to seed a new business, or reset the dev database.",
+                    file=sys.stderr,
+                )
+            else:
+                print(f"\nFailed on {what}: {r.status_code} {r.text}", file=sys.stderr)
+            raise SystemExit(1)
 
         for i, e in enumerate(entries):
             body = {
@@ -373,17 +555,80 @@ def main() -> int:
                     for code, dr, cr in e.lines
                 ],
             }
-            key = hashlib.sha256(f"{args.seed}|{profile.key}|{start}|{i}".encode()).hexdigest()
-            r = api.request("POST", f"/businesses/{biz['id']}/journal-entries", json=body, headers={"Idempotency-Key": key})
-            if r.status_code != 201:
-                print(f"\nFailed on entry {i} ({e.memo}): {r.status_code} {r.text}", file=sys.stderr)
+            r = api.request("POST", f"{base}/journal-entries", json=body, headers={"Idempotency-Key": key_of("entry", i)})
+            entry_ids[i] = must(r, f"entry {i} ({e.memo})")["id"]
+            if i == 0 and reused and r.headers.get("idempotent-replayed") != "true":
+                # The business holds data from another generator version: do not layer a second copy on top.
+                api.request("POST", f"{base}/journal-entries/{entry_ids[0]}/reverse", json={"memo": "Generator safety reversal"})
+                print(
+                    f"\n'{name}' already contains data from a different generator version or options.\n"
+                    "Stopped: the one probe entry was reversed, so balances are unchanged. Use --business-name to seed a new business, or reset the dev database.",
+                    file=sys.stderr,
+                )
                 return 1
-            entry_ids[i] = r.json()["id"]
             if i % 250 == 0:
-                print(f"  posted {i}/{len(entries)}", flush=True)
+                print(f"  posted {i}/{len(entries)} entries", flush=True)
 
-        tb = api.request("GET", f"/businesses/{biz['id']}/reports/trial-balance").json()
+        # Customers and suppliers (create, or reuse on re-runs).
+        parties: dict[tuple[str, str], str] = {}
+        for kind, path in (("invoice", "customers"), ("bill", "suppliers")):
+            existing = {c["name"]: c["id"] for c in api.request("GET", f"{base}/{path}?includeInactive=true").json()}
+            for doc in documents:
+                if doc.kind != kind or (kind, doc.party) in parties:
+                    continue
+                pid = existing.get(doc.party) or must(
+                    api.request("POST", f"{base}/{path}", json={"name": doc.party, "paymentTermsDays": doc.terms}),
+                    f"{path} {doc.party}",
+                )["id"]
+                parties[(kind, doc.party)] = pid
+
+        tax_id = tax_codes["VAT18" if profile.vat_registered else "ZERO"]
+        for i, doc in enumerate(documents):
+            pid = parties[(doc.kind, doc.party)]
+            lines = [
+                {
+                    "description": desc,
+                    "quantity": qty,
+                    "unitPrice": str(price),
+                    "accountId": accounts["4000" if doc.kind == "invoice" else profile.cost_account],
+                    "taxCodeId": tax_id,
+                }
+                for desc, qty, price in doc.lines
+            ]
+            if doc.kind == "invoice":
+                draft = {"customerId": pid, "issueDate": doc.day.isoformat(), "lines": lines}
+                d = must(api.request("POST", f"{base}/invoices", json=draft, headers={"Idempotency-Key": key_of("inv", i)}), f"invoice {i}")
+                posted = must(api.request("POST", f"{base}/invoices/{d['id']}/issue", headers={"Idempotency-Key": key_of("inv-issue", i)}), f"issue {i}")
+            else:
+                draft = {"supplierId": pid, "reference": doc.reference, "billDate": doc.day.isoformat(), "lines": lines}
+                d = must(api.request("POST", f"{base}/bills", json=draft, headers={"Idempotency-Key": key_of("bill", i)}), f"bill {i}")
+                posted = must(api.request("POST", f"{base}/bills/{d['id']}/approve", headers={"Idempotency-Key": key_of("bill-approve", i)}), f"approve {i}")
+            doc_ids[i] = posted["id"]
+
+            for j, pay in enumerate(doc.payments):
+                received = doc.kind == "invoice"
+                body = {
+                    "direction": "RECEIVED" if received else "MADE",
+                    "date": pay.day.isoformat(),
+                    "amount": str(pay.amount),
+                    "accountId": accounts["1100"],
+                    "method": "BANK_TRANSFER",
+                    ("customerId" if received else "supplierId"): pid,
+                    "allocations": [{("invoiceId" if received else "billId"): posted["id"], "amount": str(pay.amount)}],
+                }
+                must(api.request("POST", f"{base}/payments", json=body, headers={"Idempotency-Key": key_of("pay", i, j)}), f"payment {i}/{j}")
+            if i % 50 == 0:
+                print(f"  posted {i}/{len(documents)} documents", flush=True)
+
+        tb = api.request("GET", f"{base}/reports/trial-balance").json()
         print(f"Trial balance balanced: {tb['balanced']}  (debits {tb['totals']['totalDebit']} = credits {tb['totals']['totalCredit']})")
+        for kind in ("ar", "ap"):
+            aging = api.request("GET", f"{base}/reports/{kind}-aging").json()
+            t = aging["totals"]
+            print(
+                f"{kind.upper()} aging: total {t['total']} (current {t['current']}, 1-30 {t['d1_30']}, 31-60 {t['d31_60']}, "
+                f"61-90 {t['d61_90']}, 90+ {t['d90_plus']})  reconciled with ledger: {aging['ledger']['reconciled']}"
+            )
 
     with open(OUT_DIR / f"{profile.key}-transactions.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
@@ -399,8 +644,19 @@ def main() -> int:
             if e.anomaly:
                 w.writerow([i, entry_ids[i], e.day.isoformat(), e.memo, e.total(), e.anomaly])
 
+    # Ground truth for collection forecasting: when each document was actually paid.
+    with open(OUT_DIR / f"{profile.key}-documents.csv", "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["doc_index", "doc_id", "kind", "party", "behaviour", "date", "due_date", "subtotal", "payment_dates", "payment_amounts"])
+        for i, doc in enumerate(documents):
+            w.writerow([
+                i, doc_ids[i], doc.kind, doc.party, doc.behaviour, doc.day.isoformat(),
+                (doc.day + timedelta(days=doc.terms)).isoformat(), doc.subtotal(),
+                ";".join(p.day.isoformat() for p in doc.payments), ";".join(str(p.amount) for p in doc.payments),
+            ])
+
     labelled = sum(1 for e in entries if e.anomaly)
-    print(f"Wrote {OUT_DIR / (profile.key + '-transactions.csv')} and {labelled} labelled anomalies")
+    print(f"Wrote {OUT_DIR}: transactions, documents and {labelled} labelled anomalies")
     return 0
 
 

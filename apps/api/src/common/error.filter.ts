@@ -47,6 +47,16 @@ const SQLSTATE_MAP: Record<string, [HttpStatus, string, string]> = {
     'TENANT_CHANGE_FORBIDDEN',
     'Records cannot move between businesses',
   ],
+  LG008: [
+    HttpStatus.CONFLICT,
+    'DOCUMENT_IMMUTABLE',
+    'This document has been posted and can no longer be changed; void it instead',
+  ],
+  LG009: [
+    HttpStatus.CONFLICT,
+    'PAID_AMOUNT_MISMATCH',
+    'Amount paid does not match the payments applied',
+  ],
   '23503': [
     HttpStatus.UNPROCESSABLE_ENTITY,
     'INVALID_REFERENCE',

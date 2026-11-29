@@ -13,7 +13,13 @@ import { ConfigModule } from './config/config.module';
 import { ENV, type Env } from './config/env';
 import { HealthController } from './health/health.controller';
 import { LedgerModule } from './ledger/ledger.module';
+import { PaymentsModule } from './payments/payments.module';
 import { PrismaModule } from './prisma/prisma.module';
+import { PurchasesModule } from './purchases/purchases.module';
+import { ReportsModule } from './reports/reports.module';
+import { SalesModule } from './sales/sales.module';
+import { TaxModule } from './tax/tax.module';
+import { ContactsModule } from './contacts/contacts.module';
 
 @Module({
   imports: [
@@ -31,6 +37,12 @@ import { PrismaModule } from './prisma/prisma.module';
     BusinessesModule,
     AccountsModule,
     LedgerModule,
+    TaxModule,
+    ContactsModule,
+    SalesModule,
+    PurchasesModule,
+    PaymentsModule,
+    ReportsModule,
   ],
   controllers: [HealthController],
   providers: [

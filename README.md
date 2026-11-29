@@ -10,9 +10,9 @@ _Built on a double-entry ledger where the database itself enforces accounting in
 
 </div>
 
-> **Project status:** Phase 1 (ledger core) is complete: authentication, multi-tenant RBAC,
-> chart of accounts, double-entry posting, reversals, trial balance, idempotency, audit log and
-> synthetic demo data. Phase 2 (invoicing and payments) is next.
+> **Project status:** Phase 2 (money in and out) is complete: customers, suppliers, tax codes,
+> invoices with PDF, bills, payments, expenses and AR/AP aging, all posting to the double-entry
+> ledger built in Phases 0–1. Phase 3 (reports and dashboard) is next.
 > The [roadmap](#18-roadmap) shows what is built and what is planned. Items marked ✅ exist in the
 > code today; items marked 🗓️ are planned.
 
@@ -85,29 +85,29 @@ added later without a schema rewrite.
 - Month-over-month and year-over-year comparisons
 - KPI cards: gross margin, net margin, burn rate, runway, DSO, DPO
 
-### 02 · Invoicing and Payments 🗓️
+### 02 · Invoicing and Payments ✅
 
-- Create, issue and void invoices, with line items and VAT
-- Status tracking: draft, issued, partially paid, paid, overdue, void
-- Partial payments and overpayment handling
-- PDF invoice generation
-- Automated payment reminders by email
-- Idempotent payment recording (safe to retry)
+- ✅ Create, edit, issue and void invoices, with line items and per-line VAT
+- ✅ Gap-free invoice numbers (`INV-000001`), assigned on issue
+- ✅ Status tracking: draft, issued, partially paid, paid, overdue (derived), void
+- ✅ Partial payments; one payment can settle several invoices
+- ✅ PDF invoices, titled "TAX INVOICE" with the VAT number when the business is VAT-registered
+- ✅ Idempotent invoice creation, issuing and payment recording (safe to retry)
+- 🗓️ Payment reminders by email (Phase 7) · overpayments and credit notes (later)
 
-### 03 · Income and Expense Management 🗓️
+### 03 · Income and Expense Management
 
-- Categorised income and expense records
-- Recurring expense templates (rent, salaries, subscriptions)
-- Bank statement CSV import with column mapping and duplicate detection
-- Receipt attachments
-- Search and filtering by date, category, counterparty and amount
+- ✅ Expenses from tax-inclusive receipts (VAT backed out automatically), paid from cash or bank
+- ✅ Supplier bills with approval, duplicate-reference detection and partial payments
+- ✅ Filtering by date, account, supplier and status
+- 🗓️ Recurring expense templates · bank statement CSV import · receipt attachments (Phase 4)
 
-### 04 · Accounts Receivable and Payable 🗓️
+### 04 · Accounts Receivable and Payable ✅
 
-- Outstanding balances per customer and supplier
-- Aging buckets: current, 1–30, 31–60, 61–90 and 90+ days
-- Calendar of upcoming payment obligations
-- Customer and supplier transaction history
+- ✅ AR and AP aging as of any date: current, 1–30, 31–60, 61–90 and 90+ days, per customer or supplier and per document
+- ✅ Every aging report is **reconciled against the AR/AP ledger accounts**
+- ✅ Customer and supplier payment history on every invoice and bill
+- 🗓️ Calendar of upcoming payment obligations (Phase 3 dashboard)
 
 ### 05 · Cash Flow Intelligence 🗓️
 
@@ -353,6 +353,40 @@ of sales, `6xxx` operating expenses.
   type, and the hierarchy cannot contain a cycle.
 - Tax **rates** are deliberately not stored here. They become configurable `tax_codes` in Phase 2.
 
+### 6.7 Invoices, bills, payments and expenses ✅
+
+Documents are a validated way to write to the ledger. They are never a second set of balances
+([ADR 0005](docs/adr/0005-documents-on-the-ledger.md)).
+
+```mermaid
+stateDiagram-v2
+    [*] --> DRAFT: create (editable, deletable)
+    DRAFT --> ISSUED: issue → number + Dr AR / Cr Sales, Cr VAT
+    ISSUED --> PARTIALLY_PAID: payment
+    PARTIALLY_PAID --> PAID: payment
+    PARTIALLY_PAID --> ISSUED: payment voided
+    PAID --> PARTIALLY_PAID: payment voided
+    ISSUED --> VOID: void → reversal entry
+    VOID --> [*]
+```
+
+Bills follow the same flow, with `APPROVED` in place of `ISSUED`.
+
+| Rule                                                                               | Where it is enforced                                    |
+| ---------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| Line amounts: subtotal = round(qty × price), tax = round(subtotal × rate) per line | `@finsight/shared` (same maths in the API and the UI)   |
+| Tax rate copied onto each line, so later rate changes never alter old documents    | Schema (`tax_rate` on every line)                       |
+| Issued and approved documents and their lines cannot change; `VOID` is terminal    | Trigger `LG008`                                         |
+| Payments, expenses and allocations are append-only (voiding is the only change)    | Trigger `LG008`                                         |
+| `amount_paid` = sum of allocations from non-void payments                          | Deferred trigger `LG009`, checked at commit             |
+| Status matches amounts (`PAID` ⇔ paid = total, …) and drafts have no number        | `CHECK` constraints                                     |
+| A payment is fully allocated and never exceeds a document's balance                | API, with the documents locked `FOR UPDATE`             |
+| One supplier reference per supplier (duplicate bills)                              | Unique index → `409 DUPLICATE_BILL`                     |
+| Invoice numbers are gap-free                                                       | Sequence row incremented inside the issuing transaction |
+
+**Out of scope for now:** overpayments and unapplied credit, credit notes, partial voids and
+multi-currency documents.
+
 ## 7. Data model
 
 ### 7.1 Implemented tables ✅
@@ -405,36 +439,37 @@ erDiagram
     }
 ```
 
-| Table              | Purpose                                                                    |
-| ------------------ | -------------------------------------------------------------------------- |
-| `users`            | User accounts (email, argon2 password hash)                                |
-| `sessions`         | Refresh-token sessions (hashed token, expiry, revocation)                  |
-| `businesses`       | Tenant: business profile, base currency, fiscal year, timezone, VAT number |
-| `business_members` | User ↔ business link with a role (OWNER, ACCOUNTANT, STAFF, VIEWER)        |
-| `accounts`         | Chart of accounts (hierarchical)                                           |
-| `journal_entries`  | Accounting transactions (header)                                           |
-| `journal_lines`    | Debit and credit lines                                                     |
-| `audit_logs`       | Append-only activity history                                               |
-| `idempotency_keys` | Safe retries for mutating requests                                         |
+| Table                             | Purpose                                                                        |
+| --------------------------------- | ------------------------------------------------------------------------------ |
+| `users`                           | User accounts (email, argon2 password hash)                                    |
+| `sessions`                        | Refresh-token sessions (hashed token, expiry, revocation)                      |
+| `businesses`                      | Tenant: business profile, base currency, fiscal year, timezone, VAT number     |
+| `business_members`                | User ↔ business link with a role (OWNER, ACCOUNTANT, STAFF, VIEWER)            |
+| `accounts`                        | Chart of accounts (hierarchical)                                               |
+| `journal_entries`                 | Accounting transactions (header)                                               |
+| `journal_lines`                   | Debit and credit lines                                                         |
+| `audit_logs`                      | Append-only activity history                                                   |
+| `idempotency_keys`                | Safe retries for mutating requests                                             |
+| `customers`, `suppliers`          | Counterparties with payment terms; names unique per business                   |
+| `tax_codes`                       | Configurable rates (VAT 18%, zero-rated, …) with output and input tax accounts |
+| `document_sequences`              | Gap-free document numbering per business                                       |
+| `invoices`, `invoice_lines`       | Sales invoices; lines copy the tax rate they were written with                 |
+| `bills`, `bill_lines`             | Supplier bills (accounts payable)                                              |
+| `payments`, `payment_allocations` | Money received or paid, allocated across invoices or bills                     |
+| `expenses`                        | Costs paid on the spot (cash or bank)                                          |
 
 ### 7.2 Planned tables 🗓️
 
-| Table                              | Phase | Purpose                                                |
-| ---------------------------------- | ----- | ------------------------------------------------------ |
-| `customers`, `suppliers`           | 2     | Counterparties                                         |
-| `tax_codes`                        | 2     | VAT, SSCL and other configurable rates                 |
-| `invoices`, `invoice_items`        | 2     | Sales invoices                                         |
-| `bills`, `bill_items`              | 2     | Supplier invoices (accounts payable)                   |
-| `payments`, `payment_allocations`  | 2     | Money received or paid, allocated to invoices or bills |
-| `expenses`                         | 2     | Direct expense records                                 |
-| `recurring_templates`              | 4     | Rent, salaries, subscriptions                          |
-| `bank_imports`, `bank_import_rows` | 4     | CSV staging and matching                               |
-| `attachments`                      | 4     | Receipts and documents                                 |
-| `budgets`                          | 5     | Budget limits per category                             |
-| `classification_feedback`          | 5     | User corrections used to train the classifier          |
-| `financial_forecasts`              | 5     | Stored forecast results and metrics                    |
-| `anomaly_events`                   | 5     | Flagged transactions and their review status           |
-| `scenarios`                        | 6     | Saved what-if scenarios                                |
+| Table                              | Phase | Purpose                                       |
+| ---------------------------------- | ----- | --------------------------------------------- |
+| `recurring_templates`              | 4     | Rent, salaries, subscriptions                 |
+| `bank_imports`, `bank_import_rows` | 4     | CSV staging and matching                      |
+| `attachments`                      | 4     | Receipts and documents                        |
+| `budgets`                          | 5     | Budget limits per category                    |
+| `classification_feedback`          | 5     | User corrections used to train the classifier |
+| `financial_forecasts`              | 5     | Stored forecast results and metrics           |
+| `anomaly_events`                   | 5     | Flagged transactions and their review status  |
+| `scenarios`                        | 6     | Saved what-if scenarios                       |
 
 ## 8. Intelligence engines
 
@@ -511,6 +546,19 @@ number is real, balanced ledger data.
   broadband.
 - Payroll with **EPF 8% + 12% and ETF 3%**, remitted the following month, plus card fees,
   transport and ads.
+- **B2B invoices** (generator v2) to four customers with different payment habits: `prompt`
+  (around the due date), `late` (about +25 days), `very_late` (about +65 days) and `partial` (half
+  early, the rest about 40 days late). Invoices that would be paid after the generated period
+  stay open, so the aging reports always have something to show.
+- **Credit purchases**: a monthly bill from the main supplier (30 or 45-day terms) replaces part
+  of the on-the-spot stock buying.
+- **VAT** for the VAT-registered retail profile: VAT is split out of shelf prices, charged on
+  invoices and bills, and settled by a monthly VAT return entry on the 20th.
+
+| Profile (24 months) | Entries | Invoices | Bills | Open AR   | Open AP   |
+| ------------------- | ------- | -------- | ----- | --------- | --------- |
+| `cafe`              | ~1,330  | ~160     | ~23   | ~LKR 0.8M | ~0        |
+| `retail`            | ~1,370  | ~210     | ~23   | ~LKR 1.3M | ~LKR 1.1M |
 
 **Planted anomalies**, labelled for evaluating the engines: `utility_spike` (3.8× the usual
 electricity bill), `duplicate_payment` (rent paid twice), `large_one_off` (equipment repair) and
@@ -525,11 +573,20 @@ uv run datasets/synthetic/generate.py --profile cafe --dry-run  # files only, no
 Outputs go to `datasets/synthetic/out/` (git-ignored):
 
 - `<profile>-transactions.csv`: every posted line
-- `<profile>-anomalies.csv`: ground-truth labels
+- `<profile>-anomalies.csv`: ground-truth anomaly labels
+- `<profile>-documents.csv`: every invoice and bill with its actual payment dates (ground truth
+  for collection forecasting in Phase 5)
 
-The script is **idempotent**: each entry has a deterministic `Idempotency-Key`, so a re-run never
-duplicates data. It refreshes expired tokens and honours `429 Retry-After`. Demo login:
-`demo@finsight.lk` / `demo-password-123`.
+The script is **idempotent**: every entry, document and payment has a deterministic
+`Idempotency-Key`, so a re-run never duplicates data. It refreshes expired tokens and honours
+`429 Retry-After`.
+
+Keys include a `GENERATOR_VERSION`. If a business was seeded by an older version or with other
+options, the generator stops safely: it reverses its one probe entry, so balances don't change.
+Seed a new business with `--business-name "..."` or reset the dev database.
+
+Demo login: `demo@finsight.lk` / `demo-password-123`. Seeding goes faster if you raise
+`RATE_LIMIT_PER_MINUTE` temporarily.
 
 ## 9. Sri Lanka localisation
 
@@ -575,15 +632,17 @@ duplicates data. It refreshes expired tokens and honours `429 Retry-After`. Demo
 Defined once in [`packages/shared/src/permissions.ts`](packages/shared/src/permissions.ts) and used
 by the API guard. The web UI will use the same map.
 
-| Capability                             | Owner | Accountant | Staff |  Viewer   |
-| -------------------------------------- | :---: | :--------: | :---: | :-------: |
-| View dashboards and reports            |  ✅   |     ✅     |  ✅   |    ✅     |
-| Create invoices and expenses           |  ✅   |     ✅     |  ✅   |     —     |
-| Post / reverse journal entries         |  ✅   |     ✅     |   —   |     —     |
-| Manage chart of accounts and tax codes |  ✅   |     ✅     |   —   |     —     |
-| Run forecasts and scenarios            |  ✅   |     ✅     |   —   | ✅ (view) |
-| Manage members and roles               |  ✅   |     —      |   —   |     —     |
-| Business settings                      |  ✅   |     —      |   —   |     —     |
+| Capability                               | Owner | Accountant | Staff |  Viewer   |
+| ---------------------------------------- | :---: | :--------: | :---: | :-------: |
+| View dashboards and reports              |  ✅   |     ✅     |  ✅   |    ✅     |
+| Create invoices and expenses             |  ✅   |     ✅     |  ✅   |     —     |
+| Post / reverse journal entries           |  ✅   |     ✅     |   —   |     —     |
+| Manage chart of accounts and tax codes   |  ✅   |     ✅     |   —   |     —     |
+| Record customer and supplier payments    |  ✅   |     ✅     |  ✅   |     —     |
+| Void invoices, bills, payments, expenses |  ✅   |     ✅     |   —   |     —     |
+| Run forecasts and scenarios              |  ✅   |     ✅     |   —   | ✅ (view) |
+| Manage members and roles                 |  ✅   |     —      |   —   |     —     |
+| Business settings                        |  ✅   |     —      |   —   |     —     |
 
 ### Other measures
 
@@ -861,22 +920,21 @@ Run from the repository root.
 
 ## 15. Testing and quality
 
-| Layer                                                            | Tool | Covers today |
-| ---------------------------------------------------------------- | ---- | ------------ |
-| **99 automated tests** today: 85 API, 12 shared, 2 intelligence. |
+**143 automated tests** today: 123 API, 18 shared, 2 intelligence.
 
-| Layer                 | Tool               | Covers today                                                                                                                                                                              |
-| --------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Shared                | Vitest             | `Money`: float safety, rounding, allocation, currency checks, formatting; permission map (12 tests)                                                                                       |
-| Database rules        | Jest + PGlite      | All 9 ledger rules in raw SQL against the real migrations, plus trial balance (17 tests)                                                                                                  |
-| Auth e2e              | Jest + Supertest   | Registration, cookie flags, argon2id storage, identical login errors, rotation, **reuse detection**, logout (10 tests)                                                                    |
-| Tenancy and RBAC e2e  | Jest + Supertest   | Outsiders get 404 on every business route, cross-tenant postings rejected, the role permissions table, last-owner protection (20 tests)                                                   |
-| Ledger e2e            | Jest + Supertest   | VAT posting, 0.1 + 0.2, every validation error, trial balance and as-of date, reversals, DB blocks tampering, idempotency replay/reuse/release, pagination, audit completeness (19 tests) |
-| Ledger properties     | **fast-check**     | 20 random sequences of postings and reversals per run: trial balance always balances and matches an independent model to the cent                                                         |
-| Templates and health  | Jest               | Chart-of-accounts invariants for every business type; health endpoints (18 tests)                                                                                                         |
-| Intelligence          | Pytest             | Health and engine registry (2 tests)                                                                                                                                                      |
-| Models 🗓️             | Pytest + notebooks | Backtests and metrics compared with baselines                                                                                                                                             |
-| Browser end-to-end 🗓️ | Playwright         | Sign up → invoice → payment → dashboard                                                                                                                                                   |
+| Layer                 | Tool               | Covers today                                                                                                                                                                                                                                                                                                                              |
+| --------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Shared                | Vitest             | `Money`: float safety, rounding, allocation, currency checks, formatting; permission map; document maths, inclusive-tax split, aging buckets (18 tests)                                                                                                                                                                                   |
+| Documents e2e         | Jest + Supertest   | Invoice draft → issue → partial and full payment → void; ledger lines for every document type; frozen documents (API and DB); concurrent payments never over-settle; idempotent payments; bills with input VAT and duplicate detection; expenses; AR/AP aging reconciled on many dates; STAFF/VIEWER permissions; one-page PDF (26 tests) |
+| Database rules        | Jest + PGlite      | All 9 ledger rules in raw SQL against the real migrations, plus trial balance (17 tests)                                                                                                                                                                                                                                                  |
+| Auth e2e              | Jest + Supertest   | Registration, cookie flags, argon2id storage, identical login errors, rotation, **reuse detection**, logout (10 tests)                                                                                                                                                                                                                    |
+| Tenancy and RBAC e2e  | Jest + Supertest   | Outsiders get 404 on all 18 business route groups; cross-tenant postings, invoices and payment allocations rejected; the role permissions table; last-owner protection (32 tests)                                                                                                                                                         |
+| Ledger e2e            | Jest + Supertest   | VAT posting, 0.1 + 0.2, every validation error, trial balance and as-of date, reversals, DB blocks tampering, idempotency replay/reuse/release, pagination, audit completeness (19 tests)                                                                                                                                                 |
+| Ledger properties     | **fast-check**     | 20 random sequences of postings and reversals per run: trial balance always balances and matches an independent model to the cent                                                                                                                                                                                                         |
+| Templates and health  | Jest               | Chart-of-accounts invariants for every business type; health endpoints (18 tests)                                                                                                                                                                                                                                                         |
+| Intelligence          | Pytest             | Health and engine registry (2 tests)                                                                                                                                                                                                                                                                                                      |
+| Models 🗓️             | Pytest + notebooks | Backtests and metrics compared with baselines                                                                                                                                                                                                                                                                                             |
+| Browser end-to-end 🗓️ | Playwright         | Sign up → invoice → payment → dashboard                                                                                                                                                                                                                                                                                                   |
 
 **No Docker needed for tests.** Jest's global setup starts PGlite (Postgres compiled to
 WebAssembly) behind a TCP socket and applies the real Prisma migrations. Every e2e test then
@@ -896,41 +954,56 @@ exercises HTTP → NestJS → Prisma → Postgres, triggers included.
 
 ### 17.1 Conventions ✅
 
-| Convention  | Rule                                                                                                                            |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| Base path   | `/api/v1/...`; health checks at `/health/live` and `/health/ready` (public)                                                     |
-| Docs        | OpenAPI at `/docs`; request bodies generated from the Zod schemas                                                               |
-| Auth        | `Authorization: Bearer <accessToken>` on everything except register, login, refresh, logout and health                          |
-| Money       | Decimal **strings** with the currency's minor units, e.g. `"debit": "118000.00"`. Never JSON numbers                            |
-| Dates       | Accounting dates as `YYYY-MM-DD`; timestamps as ISO 8601 UTC                                                                    |
-| Tenant      | Business-scoped routes: `/api/v1/businesses/:businessId/...`; membership and permission checked on every request                |
-| Idempotency | Optional `Idempotency-Key` header on posting and reversal                                                                       |
-| Errors      | `{ "error": { "code": "UNBALANCED_ENTRY", "message": "...", "details": {...} } }`. Database `LG00x` codes are mapped to 409/422 |
-| Pagination  | Cursor-based: `?limit=50&cursor=<id>` → `{ "items": [...], "nextCursor": "..." \| null }`                                       |
-| Validation  | Zod schemas from `@finsight/shared`; failures return `400 VALIDATION_FAILED` with per-field `details`                           |
+| Convention  | Rule                                                                                                                             |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| Base path   | `/api/v1/...`; health checks at `/health/live` and `/health/ready` (public)                                                      |
+| Docs        | OpenAPI at `/docs`; request bodies generated from the Zod schemas                                                                |
+| Auth        | `Authorization: Bearer <accessToken>` on everything except register, login, refresh, logout and health                           |
+| Money       | Decimal **strings** with the currency's minor units, e.g. `"debit": "118000.00"`. Never JSON numbers                             |
+| Dates       | Accounting dates as `YYYY-MM-DD`; timestamps as ISO 8601 UTC                                                                     |
+| Tenant      | Business-scoped routes: `/api/v1/businesses/:businessId/...`; membership and permission checked on every request                 |
+| Idempotency | Optional `Idempotency-Key` header on journal posting/reversal, invoice and bill create/issue/approve/void, payments and expenses |
+| Errors      | `{ "error": { "code": "UNBALANCED_ENTRY", "message": "...", "details": {...} } }`. Database `LG00x` codes are mapped to 409/422  |
+| Pagination  | Cursor-based: `?limit=50&cursor=<id>` → `{ "items": [...], "nextCursor": "..." \| null }`                                        |
+| Validation  | Zod schemas from `@finsight/shared`; failures return `400 VALIDATION_FAILED` with per-field `details`                            |
 
 ### 17.2 Endpoints ✅
 
-| Method         | Path (under `/api/v1`)                                     | Permission                          | Notes                                              |
-| -------------- | ---------------------------------------------------------- | ----------------------------------- | -------------------------------------------------- |
-| POST           | `/auth/register`                                           | public                              | Sets refresh cookie; 10/min                        |
-| POST           | `/auth/login`                                              | public                              | Sets refresh cookie; 10/min                        |
-| POST           | `/auth/refresh`                                            | public (cookie)                     | Rotates the refresh token                          |
-| POST           | `/auth/logout`                                             | public (cookie)                     | Revokes the session                                |
-| GET            | `/auth/me`                                                 | signed in                           | User + businesses and roles                        |
-| POST           | `/businesses`                                              | signed in                           | Creator becomes OWNER; chart of accounts seeded    |
-| GET            | `/businesses`                                              | signed in                           | Businesses you belong to                           |
-| GET / PATCH    | `/businesses/:businessId`                                  | `business.view` / `business.manage` | Base currency and type are fixed                   |
-| GET / POST     | `/businesses/:businessId/members`                          | `members.view` / `members.manage`   | Add an existing user by email                      |
-| PATCH / DELETE | `/businesses/:businessId/members/:memberId`                | `members.manage`                    | The last owner is protected                        |
-| GET / POST     | `/businesses/:businessId/accounts`                         | `accounts.view` / `accounts.manage` | `?type=&includeInactive=`                          |
-| GET / PATCH    | `/businesses/:businessId/accounts/:accountId`              | `accounts.view` / `accounts.manage` | System accounts cannot be deactivated              |
-| POST           | `/businesses/:businessId/journal-entries`                  | `ledger.post`                       | Idempotent                                         |
-| GET            | `/businesses/:businessId/journal-entries`                  | `ledger.view`                       | `?from=&to=&accountId=&sourceType=&cursor=&limit=` |
-| GET            | `/businesses/:businessId/journal-entries/:entryId`         | `ledger.view`                       |                                                    |
-| POST           | `/businesses/:businessId/journal-entries/:entryId/reverse` | `ledger.post`                       | Idempotent; `{ date?, memo? }`                     |
-| GET            | `/businesses/:businessId/reports/trial-balance`            | `reports.view`                      | `?asOf=YYYY-MM-DD`                                 |
-| GET            | `/businesses/:businessId/audit-logs`                       | `audit.view`                        | `?entityType=&cursor=&limit=`                      |
+| Method             | Path (under `/api/v1`)                                         | Permission                                                               | Notes                                                              |
+| ------------------ | -------------------------------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| POST               | `/auth/register`                                               | public                                                                   | Sets refresh cookie; 10/min                                        |
+| POST               | `/auth/login`                                                  | public                                                                   | Sets refresh cookie; 10/min                                        |
+| POST               | `/auth/refresh`                                                | public (cookie)                                                          | Rotates the refresh token                                          |
+| POST               | `/auth/logout`                                                 | public (cookie)                                                          | Revokes the session                                                |
+| GET                | `/auth/me`                                                     | signed in                                                                | User + businesses and roles                                        |
+| POST               | `/businesses`                                                  | signed in                                                                | Creator becomes OWNER; chart of accounts seeded                    |
+| GET                | `/businesses`                                                  | signed in                                                                | Businesses you belong to                                           |
+| GET / PATCH        | `/businesses/:businessId`                                      | `business.view` / `business.manage`                                      | Base currency and type are fixed                                   |
+| GET / POST         | `/businesses/:businessId/members`                              | `members.view` / `members.manage`                                        | Add an existing user by email                                      |
+| PATCH / DELETE     | `/businesses/:businessId/members/:memberId`                    | `members.manage`                                                         | The last owner is protected                                        |
+| GET / POST         | `/businesses/:businessId/accounts`                             | `accounts.view` / `accounts.manage`                                      | `?type=&includeInactive=`                                          |
+| GET / PATCH        | `/businesses/:businessId/accounts/:accountId`                  | `accounts.view` / `accounts.manage`                                      | System accounts cannot be deactivated                              |
+| POST               | `/businesses/:businessId/journal-entries`                      | `ledger.post`                                                            | Idempotent                                                         |
+| GET                | `/businesses/:businessId/journal-entries`                      | `ledger.view`                                                            | `?from=&to=&accountId=&sourceType=&cursor=&limit=`                 |
+| GET                | `/businesses/:businessId/journal-entries/:entryId`             | `ledger.view`                                                            |                                                                    |
+| POST               | `/businesses/:businessId/journal-entries/:entryId/reverse`     | `ledger.post`                                                            | Idempotent; `{ date?, memo? }`                                     |
+| GET                | `/businesses/:businessId/reports/trial-balance`                | `reports.view`                                                           | `?asOf=YYYY-MM-DD`                                                 |
+| GET                | `/businesses/:businessId/audit-logs`                           | `audit.view`                                                             | `?entityType=&cursor=&limit=`                                      |
+| GET / POST         | `/businesses/:businessId/customers` (and `/suppliers`)         | `contacts.view` / `contacts.manage`                                      | `?search=&includeInactive=`                                        |
+| GET / PATCH        | `/businesses/:businessId/customers/:id` (and `/suppliers/:id`) | `contacts.view` / `contacts.manage`                                      | Deactivate with `{ "isActive": false }`                            |
+| GET / POST / PATCH | `/businesses/:businessId/tax-codes`                            | `accounts.view` / `tax.manage`                                           | Rates are fractions, e.g. `"0.18"`                                 |
+| GET / POST         | `/businesses/:businessId/invoices`                             | `sales.view` / `sales.manage`                                            | Create a draft; list `?status=&customerId=&overdue=true&from=&to=` |
+| GET / PUT / DELETE | `/businesses/:businessId/invoices/:id`                         | `sales.view` / `sales.manage`                                            | PUT and DELETE are for drafts only                                 |
+| POST               | `/businesses/:businessId/invoices/:id/issue`                   | `sales.manage`                                                           | Numbers and posts it; idempotent                                   |
+| POST               | `/businesses/:businessId/invoices/:id/void`                    | `sales.void`                                                             | `{ reason, date? }`; unpaid invoices only                          |
+| GET                | `/businesses/:businessId/invoices/:id/pdf`                     | `sales.view`                                                             | `application/pdf`                                                  |
+| GET / POST         | `/businesses/:businessId/bills`                                | `purchases.view` / `purchases.manage`                                    | Draft; `reference` = the supplier's invoice number                 |
+| GET / PUT / DELETE | `/businesses/:businessId/bills/:id`                            | `purchases.view` / `purchases.manage`                                    | Drafts only for PUT and DELETE                                     |
+| POST               | `/businesses/:businessId/bills/:id/approve` and `/void`        | `purchases.manage` / `purchases.void`                                    | Approve posts it to AP                                             |
+| GET / POST         | `/businesses/:businessId/payments`                             | `payments.view` + `sales.manage` (received) or `purchases.manage` (made) | Fully allocated to invoices or bills; idempotent                   |
+| GET / POST         | `/businesses/:businessId/payments/:id` and `/void`             | `payments.view` / `sales.void` or `purchases.void`                       | Voiding reopens the documents                                      |
+| GET / POST         | `/businesses/:businessId/expenses` (`/:id`, `/:id/void`)       | `purchases.view` / `purchases.manage` / `purchases.void`                 | `total` is tax-inclusive                                           |
+| GET                | `/businesses/:businessId/reports/ar-aging` and `/ap-aging`     | `reports.view`                                                           | `?asOf=`; includes `ledger.reconciled`                             |
 
 **Example: post a VAT sale**
 
@@ -980,7 +1053,14 @@ An unbalanced version returns:
   - [x] PostingService, reversals, trial balance, idempotency, audit log writer
   - [x] e2e tests that try to break tenancy and RBAC, plus a property-based ledger test
   - [x] Synthetic data generator v1 (café and retail, labelled anomalies)
-- [ ] **Phase 2: Money in and out** (weeks 4–5): customers, suppliers, tax codes, invoices + PDF, bills, idempotent payments, AR/AP aging
+- [x] **Phase 2: Money in and out** (weeks 4–5)
+  - [x] Customers, suppliers and configurable tax codes (VAT 18%, zero-rated)
+  - [x] Invoices: drafts, gap-free numbering, issue, void, PDF
+  - [x] Bills with input VAT and duplicate detection; expenses from tax-inclusive receipts
+  - [x] Payments with multi-document allocation, row locking, idempotency and voids
+  - [x] AR/AP aging as of any date, reconciled to the ledger
+  - [x] Database rules: frozen documents (LG008), paid-amount integrity (LG009), tenant checks
+  - [x] Generator v2: B2B customers with realistic payment behaviour, credit suppliers, VAT returns
 - [ ] **Phase 3: Reports and dashboard** (week 6): P&L, balance sheet, cash flow statement, KPIs, charts
 - [ ] **Phase 4: Data ingestion** (week 7): bank CSV import, duplicate detection, rule-based classification, receipts, recurring templates
 - [ ] **Phase 5: Intelligence v1** (weeks 8–9): BullMQ jobs, hybrid forecast + backtest, anomalies, ML classifier, health score
@@ -999,6 +1079,7 @@ An unbalanced version returns:
 | [0002](docs/adr/0002-double-entry-ledger.md)            | Double-entry ledger as the single source of truth; rules enforced by the database |
 | [0003](docs/adr/0003-stateless-intelligence-service.md) | Stateless intelligence service with no database access                            |
 | [0004](docs/adr/0004-authentication-and-tenancy.md)     | Authentication, rotating sessions and the fail-closed tenant access guard         |
+| [0005](docs/adr/0005-documents-on-the-ledger.md)        | Invoices, bills, payments and expenses as documents posting to the ledger         |
 
 ## 20. Contributing conventions
 

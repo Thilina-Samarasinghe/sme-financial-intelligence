@@ -13,7 +13,20 @@ export const ROLE_PERMISSIONS = {
   'accounts.manage': ['OWNER', 'ACCOUNTANT'],
   'ledger.view': ['OWNER', 'ACCOUNTANT', 'STAFF', 'VIEWER'],
   'ledger.post': ['OWNER', 'ACCOUNTANT'],
-  'transactions.create': ['OWNER', 'ACCOUNTANT', 'STAFF'],
+  'tax.manage': ['OWNER', 'ACCOUNTANT'],
+  'contacts.view': ['OWNER', 'ACCOUNTANT', 'STAFF', 'VIEWER'],
+  'contacts.manage': ['OWNER', 'ACCOUNTANT', 'STAFF'],
+  /** Create/edit drafts, issue invoices, record customer payments. */
+  'sales.view': ['OWNER', 'ACCOUNTANT', 'STAFF', 'VIEWER'],
+  'sales.manage': ['OWNER', 'ACCOUNTANT', 'STAFF'],
+  /** Voiding posts reversals, so it is limited to owners and accountants. */
+  'sales.void': ['OWNER', 'ACCOUNTANT'],
+  /** Create/edit bill drafts, approve bills, pay suppliers, record expenses. */
+  'purchases.view': ['OWNER', 'ACCOUNTANT', 'STAFF', 'VIEWER'],
+  'purchases.manage': ['OWNER', 'ACCOUNTANT', 'STAFF'],
+  'purchases.void': ['OWNER', 'ACCOUNTANT'],
+  /** Recording and voiding payments additionally needs sales.* or purchases.* for the direction. */
+  'payments.view': ['OWNER', 'ACCOUNTANT', 'STAFF', 'VIEWER'],
   'reports.view': ['OWNER', 'ACCOUNTANT', 'STAFF', 'VIEWER'],
   'intelligence.view': ['OWNER', 'ACCOUNTANT', 'VIEWER'],
   'intelligence.run': ['OWNER', 'ACCOUNTANT'],

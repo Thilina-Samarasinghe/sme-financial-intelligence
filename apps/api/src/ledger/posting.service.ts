@@ -41,63 +41,66 @@ export class PostingService {
     return this.prisma.$transaction((t) => this.postIn(t, actor, input));
   }
 
+  /** Pass `tx` to reverse as part of a larger transaction (e.g. voiding an invoice). */
   async reverse(
     actor: ActorContext,
     entryId: string,
     input: ReverseEntryInput,
     timezone: string,
+    outerTx?: Tx,
   ): Promise<JournalEntryView> {
-    try {
-      return await this.prisma.$transaction(async (tx) => {
-        const original = await tx.journalEntry.findFirst({
-          where: { id: entryId, businessId: actor.businessId },
-          include: entryInclude,
-        });
-        if (!original) throw AppError.notFound('ENTRY_NOT_FOUND', 'Journal entry not found');
-        if (original.status !== 'POSTED') {
-          throw AppError.unprocessable('ENTRY_NOT_POSTED', 'Only posted entries can be reversed');
-        }
-        if (original.reversedBy) {
-          throw AppError.conflict('ALREADY_REVERSED', 'This entry has already been reversed', {
-            reversalEntryId: original.reversedBy.id,
-          });
-        }
-
-        const date = input.date ?? todayIn(timezone);
-        const originalDate = fromDbDate(original.date);
-        if (date < originalDate) {
-          throw AppError.unprocessable(
-            'INVALID_DATE',
-            `Reversal date cannot be before the original entry (${originalDate})`,
-          );
-        }
-
-        const lines: JournalLineInput[] = original.lines.map((l) => {
-          const debit = l.debit.toString();
-          const credit = l.credit.toString();
-          return {
-            accountId: l.accountId,
-            ...(Money.of(debit).isPositive() ? { credit: debit } : { debit: credit }),
-            ...(l.description ? { description: l.description } : {}),
-          };
-        });
-
-        return this.postIn(
-          tx,
-          actor,
-          {
-            date,
-            memo:
-              input.memo ??
-              `Reversal of ${originalDate} entry${original.memo ? `: ${original.memo}` : ''}`,
-            currency: original.currency,
-            lines,
-            sourceType: 'REVERSAL',
-            sourceId: original.id,
-          },
-          original.id,
-        );
+    const run = async (tx: Tx) => {
+      const original = await tx.journalEntry.findFirst({
+        where: { id: entryId, businessId: actor.businessId },
+        include: entryInclude,
       });
+      if (!original) throw AppError.notFound('ENTRY_NOT_FOUND', 'Journal entry not found');
+      if (original.status !== 'POSTED') {
+        throw AppError.unprocessable('ENTRY_NOT_POSTED', 'Only posted entries can be reversed');
+      }
+      if (original.reversedBy) {
+        throw AppError.conflict('ALREADY_REVERSED', 'This entry has already been reversed', {
+          reversalEntryId: original.reversedBy.id,
+        });
+      }
+
+      const date = input.date ?? todayIn(timezone);
+      const originalDate = fromDbDate(original.date);
+      if (date < originalDate) {
+        throw AppError.unprocessable(
+          'INVALID_DATE',
+          `Reversal date cannot be before the original entry (${originalDate})`,
+        );
+      }
+
+      const lines: JournalLineInput[] = original.lines.map((l) => {
+        const debit = l.debit.toString();
+        const credit = l.credit.toString();
+        return {
+          accountId: l.accountId,
+          ...(Money.of(debit).isPositive() ? { credit: debit } : { debit: credit }),
+          ...(l.description ? { description: l.description } : {}),
+        };
+      });
+
+      return this.postIn(
+        tx,
+        actor,
+        {
+          date,
+          memo:
+            input.memo ??
+            `Reversal of ${originalDate} entry${original.memo ? `: ${original.memo}` : ''}`,
+          currency: original.currency,
+          lines,
+          sourceType: 'REVERSAL',
+          sourceId: original.id,
+        },
+        original.id,
+      );
+    };
+    try {
+      return await (outerTx ? run(outerTx) : this.prisma.$transaction(run));
     } catch (e) {
       // Concurrent reversal lost the race on the unique reverses_entry_id.
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {

@@ -77,10 +77,93 @@ describe('tenancy and RBAC (e2e)', () => {
       ['GET', '/members'],
       ['GET', '/audit-logs'],
       ['POST', '/journal-entries'],
+      ['GET', '/customers'],
+      ['GET', '/suppliers'],
+      ['GET', '/tax-codes'],
+      ['GET', '/invoices'],
+      ['POST', '/invoices'],
+      ['GET', '/bills'],
+      ['GET', '/payments'],
+      ['POST', '/payments'],
+      ['GET', '/expenses'],
+      ['GET', '/reports/ar-aging'],
+      ['GET', '/reports/ap-aging'],
     ])('outsider gets 404 (not 403) for %s %s', async (method, path) => {
       const req = method === 'GET' ? t.http.get(url(path)) : t.http.post(url(path)).send({});
       const res = await req.set(outsider.auth).expect(404);
       expect(res.body.error.code).toBe('BUSINESS_NOT_FOUND');
+    });
+
+    it("cannot invoice another business's customer or pay another business's invoice", async () => {
+      const other = await createBusiness(t.http, outsider, { name: 'Rival Traders' });
+      const theirCustomer = (
+        await t.http
+          .post(`/api/v1/businesses/${other.id}/customers`)
+          .set(outsider.auth)
+          .send({ name: 'Their Customer' })
+          .expect(201)
+      ).body as { id: string };
+      const draft = await t.http
+        .post(`/api/v1/businesses/${other.id}/invoices`)
+        .set(outsider.auth)
+        .send({
+          customerId: theirCustomer.id,
+          issueDate: '2026-03-01',
+          lines: [
+            {
+              description: 'Goods',
+              quantity: '1',
+              unitPrice: '1000',
+              accountId: other.accounts['4000'],
+            },
+          ],
+        })
+        .expect(201);
+      const theirInvoice = (
+        await t.http
+          .post(`/api/v1/businesses/${other.id}/invoices/${draft.body.id}/issue`)
+          .set(outsider.auth)
+          .expect(200)
+      ).body as { id: string };
+
+      // Owner of the first business tries to use the other tenant's records.
+      const inv = await t.http
+        .post(url('/invoices'))
+        .set(owner.auth)
+        .send({
+          customerId: theirCustomer.id,
+          issueDate: '2026-03-01',
+          lines: [
+            { description: 'x1', quantity: '1', unitPrice: '1', accountId: biz.accounts['4000'] },
+          ],
+        })
+        .expect(422);
+      expect(inv.body.error.code).toBe('CUSTOMER_NOT_FOUND');
+
+      const mine = (
+        await t.http
+          .post(url('/customers'))
+          .set(owner.auth)
+          .send({ name: 'My Customer' })
+          .expect(201)
+      ).body as { id: string };
+      const pay = await t.http
+        .post(url('/payments'))
+        .set(owner.auth)
+        .send({
+          direction: 'RECEIVED',
+          date: '2026-03-02',
+          amount: '1000.00',
+          accountId: biz.accounts['1100'],
+          method: 'CASH',
+          customerId: mine.id,
+          allocations: [{ invoiceId: theirInvoice.id, amount: '1000.00' }],
+        })
+        .expect(422);
+      expect(pay.body.error).toMatchObject({
+        code: 'INVALID_ALLOCATIONS',
+        details: { allocations: [{ message: 'not found' }] },
+      });
     });
 
     it('returns 404 for a malformed or unknown business id', async () => {

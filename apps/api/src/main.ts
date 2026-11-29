@@ -21,7 +21,7 @@ async function bootstrap(): Promise<void> {
       'Core financial API: ledger, invoicing, payments and reporting.\n\n' +
         'Money amounts are decimal strings. Errors use `{ "error": { "code", "message", "details" } }`.',
     )
-    .setVersion('0.2.0')
+    .setVersion('0.3.0')
     .addBearerAuth()
     .build();
   SwaggerModule.setup('docs', app, SwaggerModule.createDocument(app, swagger));
