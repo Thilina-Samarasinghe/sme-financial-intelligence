@@ -5,7 +5,9 @@ description = "Stateless financial intelligence service: forecasting, anomaly de
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "fastapi>=0.165.0",
+    "numpy>=2.1",
     "pydantic-settings>=2.16.3",
+    "scikit-learn>=1.6",
     "uvicorn[standard]>=0.55.0",
 ]
 
@@ -21,11 +23,13 @@ dev = [
 package = false
 
 [tool.ruff]
-line-length = 100
+line-length = 120
 target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
+# Long reason strings are fine; the formatter wraps code.
+ignore = ["E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -35,3 +39,7 @@ addopts = "-q"
 python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["sklearn.*"]
+ignore_missing_imports = true

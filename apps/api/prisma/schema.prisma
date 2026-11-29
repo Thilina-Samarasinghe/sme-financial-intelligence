@@ -117,6 +117,10 @@ model Business {
   recurringTemplates   RecurringTemplate[]
   recurringOccurrences RecurringOccurrence[]
   attachments          Attachment[]
+  jobs                 Job[]
+  forecasts            FinancialForecast[]
+  alerts               Alert[]
+  healthScores         HealthScore[]
 
   @@map("businesses")
 }
@@ -841,4 +845,117 @@ model Attachment {
 
   @@index([businessId, entityType, entityId])
   @@map("attachments")
+}
+
+// ---------------------------------------------------------------------------
+// Phase 5: intelligence (ADR 0008)
+// ---------------------------------------------------------------------------
+
+enum JobStatus {
+  QUEUED
+  RUNNING
+  SUCCEEDED
+  FAILED
+}
+
+/// Postgres-backed job queue (claimed with FOR UPDATE SKIP LOCKED). Replaces BullMQ/Redis.
+model Job {
+  id          String    @id @default(uuid()) @db.Uuid
+  businessId  String?   @map("business_id") @db.Uuid
+  /// "forecast" | "anomaly_scan" | "health_score" | "recurring_run" | "nightly"
+  type        String
+  payload     Json      @default("{}")
+  status      JobStatus @default(QUEUED)
+  attempts    Int       @default(0)
+  maxAttempts Int       @default(3) @map("max_attempts")
+  runAt       DateTime  @default(now()) @map("run_at") @db.Timestamptz(6)
+  lockedAt    DateTime? @map("locked_at") @db.Timestamptz(6)
+  startedAt   DateTime? @map("started_at") @db.Timestamptz(6)
+  finishedAt  DateTime? @map("finished_at") @db.Timestamptz(6)
+  result      Json?
+  error       String?
+  /// Unique while set: prevents queueing the same work twice. Cleared when the job finishes.
+  dedupeKey   String?   @map("dedupe_key")
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business Business? @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@unique([type, businessId, dedupeKey])
+  @@index([status, runAt])
+  @@index([businessId, createdAt])
+  @@map("jobs")
+}
+
+/// A stored forecast: the result plus a hash of exactly what it was computed from.
+model FinancialForecast {
+  id          String   @id @default(uuid()) @db.Uuid
+  businessId  String   @map("business_id") @db.Uuid
+  asOf        DateTime @map("as_of") @db.Date
+  horizonDays Int      @map("horizon_days") @db.SmallInt
+  model       String
+  /// SHA-256 of the request sent to the intelligence service (reproducibility).
+  inputHash   String   @map("input_hash")
+  input       Json
+  result      Json
+  createdById String?  @map("created_by_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@index([businessId, createdAt])
+  @@map("financial_forecasts")
+}
+
+enum AlertStatus {
+  OPEN
+  DISMISSED
+  RESOLVED
+}
+
+/// The alert inbox: anomalies and cash shortfall warnings. Deduplicated per business.
+model Alert {
+  id           String      @id @default(uuid()) @db.Uuid
+  businessId   String      @map("business_id") @db.Uuid
+  /// "ANOMALY" | "CASH_SHORTFALL"
+  type         String
+  /// e.g. AMOUNT_OUTLIER, DUPLICATE_PAYMENT, LARGE_ONE_OFF, REVENUE_DROP
+  kind         String?
+  /// "info" | "warning" | "critical"
+  severity     String
+  title        String
+  message      String
+  date         DateTime?   @db.Date
+  entityType   String?     @map("entity_type")
+  entityId     String?     @map("entity_id") @db.Uuid
+  amount       Decimal?    @db.Decimal(19, 4)
+  data         Json?
+  status       AlertStatus @default(OPEN)
+  dedupeKey    String      @map("dedupe_key")
+  reviewedById String?     @map("reviewed_by_id") @db.Uuid
+  reviewedAt   DateTime?   @map("reviewed_at") @db.Timestamptz(6)
+  note         String?
+  createdAt    DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, dedupeKey])
+  @@index([businessId, status, createdAt])
+  @@map("alerts")
+}
+
+model HealthScore {
+  id         String   @id @default(uuid()) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  asOf       DateTime @map("as_of") @db.Date
+  score      Int      @db.SmallInt
+  grade      String
+  components Json
+  metrics    Json
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@index([businessId, createdAt])
+  @@map("health_scores")
 }

@@ -4,6 +4,8 @@ import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AccountsModule } from './accounts/accounts.module';
 import { AttachmentsModule } from './attachments/attachments.module';
 import { IngestionModule } from './ingestion/ingestion.module';
+import { IntelligenceModule } from './intelligence/intelligence.module';
+import { JobsModule } from './jobs/jobs.module';
 import { RecurringModule } from './recurring/recurring.module';
 import { AuditModule } from './audit/audit.module';
 import { AuthModule } from './auth/auth.module';
@@ -49,6 +51,8 @@ import { ContactsModule } from './contacts/contacts.module';
     IngestionModule,
     RecurringModule,
     AttachmentsModule,
+    JobsModule,
+    IntelligenceModule,
   ],
   controllers: [HealthController],
   providers: [

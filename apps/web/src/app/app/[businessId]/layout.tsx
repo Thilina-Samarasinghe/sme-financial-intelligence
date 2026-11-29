@@ -11,6 +11,9 @@ import { BusinessContext, type BusinessInfo } from '@/lib/business';
 
 const NAV = [
   ['', 'Dashboard'],
+  ['/forecast', 'Cash forecast'],
+  ['/alerts', 'Alerts'],
+  ['/health', 'Health score'],
   ['/reports/profit-and-loss', 'Profit & loss'],
   ['/reports/balance-sheet', 'Balance sheet'],
   ['/reports/cash-flow', 'Cash flow'],

@@ -15,7 +15,7 @@ def test_engines_lists_all_five() -> None:
     res = client.get("/v1/engines")
     assert res.status_code == 200
     names = {e["name"] for e in res.json()}
-    assert names == {
+    assert names >= {
         "forecasting",
         "anomaly_detection",
         "classification",

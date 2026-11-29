@@ -1,0 +1,259 @@
+{
+  "generatedOn": "2026-11-29",
+  "forecast": {
+    "horizonDays": 30,
+    "origins": 12,
+    "summary": {
+      "weekday_average": {
+        "meanMae": 188104,
+        "skillVsNaive": 0.213,
+        "coverage80": 0.792,
+        "coverage80DailyResidual": 1.0
+      },
+      "naive_mean": {
+        "meanMae": 238963,
+        "skillVsNaive": 0.0,
+        "coverage80": 0.792,
+        "coverage80DailyResidual": 1.0
+      },
+      "holt_winters": {
+        "meanMae": 333303,
+        "skillVsNaive": -0.395,
+        "coverage80": 0.736,
+        "coverage80DailyResidual": 0.931
+      }
+    },
+    "chosenSkillVsNaive": 0.207,
+    "runs": [
+      {
+        "profile": "cafe",
+        "seed": 11,
+        "chosen": "weekday_average",
+        "mae": {
+          "weekday_average": 184287,
+          "naive_mean": 193795,
+          "holt_winters": 269175
+        },
+        "typical30dNetFlow": 595574
+      },
+      {
+        "profile": "cafe",
+        "seed": 23,
+        "chosen": "weekday_average",
+        "mae": {
+          "weekday_average": 206848,
+          "naive_mean": 246287,
+          "holt_winters": 295295
+        },
+        "typical30dNetFlow": 591273
+      },
+      {
+        "profile": "cafe",
+        "seed": 42,
+        "chosen": "weekday_average",
+        "mae": {
+          "weekday_average": 126253,
+          "naive_mean": 179773,
+          "holt_winters": 232957
+        },
+        "typical30dNetFlow": 604193
+      },
+      {
+        "profile": "retail",
+        "seed": 11,
+        "chosen": "weekday_average",
+        "mae": {
+          "weekday_average": 214178,
+          "naive_mean": 257003,
+          "holt_winters": 373587
+        },
+        "typical30dNetFlow": 1092280
+      },
+      {
+        "profile": "retail",
+        "seed": 23,
+        "chosen": "weekday_average",
+        "mae": {
+          "weekday_average": 152619,
+          "naive_mean": 210478,
+          "holt_winters": 418956
+        },
+        "typical30dNetFlow": 1106597
+      },
+      {
+        "profile": "retail",
+        "seed": 42,
+        "chosen": "weekday_average",
+        "mae": {
+          "weekday_average": 244438,
+          "naive_mean": 346444,
+          "holt_winters": 409852
+        },
+        "typical30dNetFlow": 1139068
+      }
+    ]
+  },
+  "collections": {
+    "invoices": 613,
+    "maeDaysCustomerDelay": 6.6,
+    "maeDaysDueDate": 22.0,
+    "byBehaviour": {
+      "late": {
+        "invoices": 214,
+        "maeDaysCustomerDelay": 6.7,
+        "maeDaysDueDate": 24.6
+      },
+      "partial": {
+        "invoices": 4,
+        "maeDaysCustomerDelay": 1.5,
+        "maeDaysDueDate": 4.5
+      },
+      "prompt": {
+        "invoices": 279,
+        "maeDaysCustomerDelay": 3.4,
+        "maeDaysDueDate": 3.3
+      },
+      "very_late": {
+        "invoices": 116,
+        "maeDaysCustomerDelay": 14.5,
+        "maeDaysDueDate": 63
+      }
+    }
+  },
+  "anomalies": {
+    "planted": 64,
+    "flags": 101,
+    "precision": 0.594,
+    "recall": 0.938,
+    "byLabel": {
+      "duplicate_payment": {
+        "planted": 17,
+        "found": 17,
+        "recall": 1.0
+      },
+      "large_one_off": {
+        "planted": 10,
+        "found": 8,
+        "recall": 0.8
+      },
+      "sales_drop": {
+        "planted": 24,
+        "found": 24,
+        "recall": 1.0
+      },
+      "utility_spike": {
+        "planted": 13,
+        "found": 11,
+        "recall": 0.846
+      }
+    },
+    "unlabelledFlagsByKind": {
+      "LARGE_ONE_OFF": 7,
+      "AMOUNT_OUTLIER": 34
+    }
+  },
+  "classifier": {
+    "summary": {
+      "accuracy": 1.0,
+      "macroF1": 0.987,
+      "suggestedShare": 1.0,
+      "accuracyWhenSuggested": 1.0,
+      "exactMatchAccuracy": 0.901,
+      "exactMatchMacroF1": 0.765,
+      "majorityAccuracy": 0.547
+    },
+    "learningCurve": {
+      "20": 0.852,
+      "50": 0.956,
+      "100": 0.997,
+      "200": 0.999,
+      "400": 1.0
+    },
+    "runs": [
+      {
+        "profile": "cafe",
+        "seed": 11,
+        "train": 925,
+        "test": 397,
+        "classes": 13,
+        "accuracy": 1.0,
+        "macroF1": 1.0,
+        "suggestedShare": 1.0,
+        "accuracyWhenSuggested": 1.0,
+        "exactMatchAccuracy": 0.909,
+        "exactMatchMacroF1": 0.783,
+        "majorityAccuracy": 0.542
+      },
+      {
+        "profile": "cafe",
+        "seed": 23,
+        "train": 916,
+        "test": 393,
+        "classes": 14,
+        "accuracy": 0.997,
+        "macroF1": 0.924,
+        "suggestedShare": 0.997,
+        "accuracyWhenSuggested": 1.0,
+        "exactMatchAccuracy": 0.891,
+        "exactMatchMacroF1": 0.7,
+        "majorityAccuracy": 0.555
+      },
+      {
+        "profile": "cafe",
+        "seed": 42,
+        "train": 922,
+        "test": 396,
+        "classes": 13,
+        "accuracy": 1.0,
+        "macroF1": 1.0,
+        "suggestedShare": 1.0,
+        "accuracyWhenSuggested": 1.0,
+        "exactMatchAccuracy": 0.912,
+        "exactMatchMacroF1": 0.792,
+        "majorityAccuracy": 0.548
+      },
+      {
+        "profile": "retail",
+        "seed": 11,
+        "train": 931,
+        "test": 400,
+        "classes": 14,
+        "accuracy": 1.0,
+        "macroF1": 1.0,
+        "suggestedShare": 1.0,
+        "accuracyWhenSuggested": 1.0,
+        "exactMatchAccuracy": 0.877,
+        "exactMatchMacroF1": 0.741,
+        "majorityAccuracy": 0.547
+      },
+      {
+        "profile": "retail",
+        "seed": 23,
+        "train": 929,
+        "test": 399,
+        "classes": 14,
+        "accuracy": 1.0,
+        "macroF1": 1.0,
+        "suggestedShare": 1.0,
+        "accuracyWhenSuggested": 1.0,
+        "exactMatchAccuracy": 0.902,
+        "exactMatchMacroF1": 0.754,
+        "majorityAccuracy": 0.554
+      },
+      {
+        "profile": "retail",
+        "seed": 42,
+        "train": 951,
+        "test": 409,
+        "classes": 14,
+        "accuracy": 1.0,
+        "macroF1": 1.0,
+        "suggestedShare": 1.0,
+        "accuracyWhenSuggested": 1.0,
+        "exactMatchAccuracy": 0.917,
+        "exactMatchMacroF1": 0.822,
+        "majorityAccuracy": 0.535
+      }
+    ]
+  }
+}

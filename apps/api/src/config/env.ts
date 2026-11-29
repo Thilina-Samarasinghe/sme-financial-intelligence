@@ -15,6 +15,15 @@ const envSchema = z.object({
   RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(10).default(300),
   /** Where uploaded receipts are stored (relative to the API working directory). */
   STORAGE_DIR: z.string().min(1).default('storage'),
+  /** Shared secret sent as X-Service-Token to the intelligence service (set the same INTEL_SERVICE_TOKEN there). */
+  INTELLIGENCE_SERVICE_TOKEN: z.string().min(16).optional(),
+  INTELLIGENCE_TIMEOUT_MS: z.coerce.number().int().min(500).max(120000).default(20000),
+  /** Run the background job worker and nightly scheduler in this process. */
+  JOBS_ENABLED: z
+    .enum(['true', 'false'])
+    .transform((v) => v === 'true')
+    .optional(),
+  JOBS_POLL_MS: z.coerce.number().int().min(250).default(2000),
 });
 
 export type Env = z.infer<typeof envSchema>;

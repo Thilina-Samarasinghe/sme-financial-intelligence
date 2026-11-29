@@ -8,4 +8,5 @@ export * from './schemas/ingestion';
 export * from './documents';
 export * from './reports';
 export * from './ratios';
+export * from './intelligence';
 export * from './permissions';

@@ -1,11 +1,12 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Money } from '@finsight/shared';
 import type { Prisma } from '@prisma/client';
+import { IntelligenceClient } from '../intelligence/intelligence.client';
 import { PrismaService } from '../prisma/prisma.service';
 import { containsWord, matchKeywordRule } from './keyword-rules';
 import { merchantKey, normalizeDescription } from './statement';
 
-export type SuggestionSource = 'RULE' | 'MATCH' | 'HISTORY' | 'KEYWORD';
+export type SuggestionSource = 'RULE' | 'MATCH' | 'HISTORY' | 'KEYWORD' | 'ML';
 
 export interface Suggestion {
   type: 'ACCOUNT' | 'INVOICE' | 'BILL';
@@ -32,7 +33,14 @@ const CONFIDENCE = {
   historyStrong: 0.9,
   historySingle: 0.8,
   keyword: 0.8,
+  /** ML probability is capped so a business rule or consistent history always wins. */
+  mlCap: 0.9,
+  mlMin: 0.6,
 };
+
+/** The ML candidate needs this many labelled lines before it is trusted. */
+const ML_MIN_EXAMPLES = 20;
+const ML_TIMEOUT_MS = 5000;
 
 const GENERIC_NAME_WORDS = new Set([
   'HOTEL',
@@ -72,6 +80,8 @@ interface Context {
   accountsById: Map<string, { id: string; code: string; name: string }>;
   vatTaxCodeId: string | null;
   history: Map<string, Map<string, number>>;
+  /** Posted ACCOUNT decisions, the ML classifier's training set. */
+  labelled: Array<{ text: string; label: string }>;
   invoices: Array<{ id: string; number: string; customer: string; date: string; balance: Money }>;
   bills: Array<{
     id: string;
@@ -89,10 +99,18 @@ interface Context {
  *   2. an open invoice/bill: number in the narration 0.97, name + exact amount 0.85, unique amount 0.60
  *   3. history: how this merchant was classified before           0.90 (consistent, 2+) / 0.80 (once)
  *   4. built-in Sri Lankan keywords (CEB, Dialog, Keells, ...)    0.80
+ *   5. ML (Phase 5): TF-IDF + logistic regression trained on this business's own posted
+ *      lines (>= 20); confidence = min(0.90, probability), used when probability >= 0.60.
+ *      Best-effort: if the intelligence service is down, 1-4 still work.
  */
 @Injectable()
 export class ClassifierService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly logger = new Logger(ClassifierService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly intelligence?: IntelligenceClient,
+  ) {}
 
   async suggest(
     db: Prisma.TransactionClient | PrismaService,
@@ -100,10 +118,49 @@ export class ClassifierService {
     rows: ClassifiableRow[],
   ): Promise<Array<Suggestion | null>> {
     const ctx = await this.loadContext(db, business);
-    return rows.map((r) => this.suggestOne(ctx, r));
+    const ml = await this.mlPredictions(ctx, rows);
+    return rows.map((r, i) => this.suggestOne(ctx, r, ml[i]));
   }
 
-  private suggestOne(ctx: Context, row: ClassifiableRow): Suggestion | null {
+  private async mlPredictions(
+    ctx: Context,
+    rows: ClassifiableRow[],
+  ): Promise<Array<Suggestion | undefined>> {
+    if (!this.intelligence || ctx.labelled.length < ML_MIN_EXAMPLES || rows.length === 0) return [];
+    try {
+      const res = await this.intelligence.classify(
+        {
+          training: ctx.labelled,
+          items: rows.map((r, i) => ({
+            id: String(i),
+            text: mlText(r.description, Money.of(r.amount).isPositive()),
+          })),
+          minExamples: ML_MIN_EXAMPLES,
+        },
+        ML_TIMEOUT_MS,
+      );
+      if (!res.trained) return [];
+      const out: Array<Suggestion | undefined> = [];
+      for (const p of res.predictions) {
+        const account = ctx.accountsById.get(p.label);
+        if (!account || p.probability < CONFIDENCE.mlMin) continue;
+        out[Number(p.id)] = {
+          type: 'ACCOUNT',
+          accountId: account.id,
+          label: `${account.code} ${account.name}`,
+          confidence: Math.min(CONFIDENCE.mlCap, Math.round(p.probability * 100) / 100),
+          source: 'ML',
+          reason: `Similar to lines you posted before (${Math.round(p.probability * 100)}% likely, learned from ${res.examples} lines)`,
+        };
+      }
+      return out;
+    } catch (e) {
+      this.logger.warn(`ML suggestions skipped: ${e instanceof Error ? e.message : String(e)}`);
+      return [];
+    }
+  }
+
+  private suggestOne(ctx: Context, row: ClassifiableRow, ml?: Suggestion): Suggestion | null {
     const normalized = normalizeDescription(row.description);
     const amount = Money.of(row.amount);
     const direction: 'IN' | 'OUT' = amount.isPositive() ? 'IN' : 'OUT';
@@ -177,6 +234,9 @@ export class ClassifierService {
         reason: kw.label,
       });
     }
+
+    // 5. ML.
+    if (ml) candidates.push(ml);
 
     candidates.sort((a, b) => b.confidence - a.confidence);
     return candidates[0] ?? null;
@@ -307,7 +367,10 @@ export class ClassifierService {
     ]);
 
     const historyMap = new Map<string, Map<string, number>>();
+    const labelled: Context['labelled'] = [];
     for (const h of history) {
+      if (h.accountId)
+        labelled.push({ text: mlText(h.description, h.amount.isPositive()), label: h.accountId });
       const key = merchantKey(h.description);
       if (!key || !h.accountId) continue;
       const k = `${h.amount.isPositive() ? 'IN' : 'OUT'}|${key}`;
@@ -325,6 +388,7 @@ export class ClassifierService {
       accountsById: new Map(accounts.map((a) => [a.id, a])),
       vatTaxCodeId: vat?.id ?? null,
       history: historyMap,
+      labelled,
       invoices: invoices.map((i) => ({
         id: i.id,
         number: i.number ?? '',
@@ -341,6 +405,11 @@ export class ClassifierService {
       })),
     };
   }
+}
+
+/** Direction is part of the text so money in and money out never share a class by accident. */
+function mlText(description: string, isIn: boolean): string {
+  return `${isIn ? 'IN' : 'OUT'} ${description}`;
 }
 
 /** "INV-000123" is mentioned as "INV-000123", "INV000123" or "000123". */

@@ -121,26 +121,28 @@ added later without a schema rewrite.
 - ✅ Customer and supplier payment history on every invoice and bill
 - 🗓️ Calendar of upcoming payment obligations (Phase 3 dashboard)
 
-### 05 · Cash Flow Intelligence 🗓️
+### 05 · Cash Flow Intelligence ✅
 
-- Historical cash flow statement
-- 30, 60 and 90-day forecasts with uncertainty bands (P10–P90)
-- Predicted cash shortage alerts ("balance drops below LKR 100,000 in week 6")
-- Expected collections, adjusted by each customer's actual payment behaviour
-- Upcoming supplier payments and recurring outflows
+- ✅ Historical cash flow statement
+- ✅ 30, 60 and 90-day forecasts with an 80% range (P10–P90), calibrated on the model's own backtest errors
+- ✅ Cash shortage alerts against a minimum-cash threshold you choose
+- ✅ Expected collections, shifted by each customer's actual payment delay
+- ✅ Open bills and recurring outflows in the forecast; "How this forecast was made" explains the model and its past accuracy
+- ✅ A note when the books look out of date (no cash movement for a week or more)
 
-### 06 · AI Financial Intelligence 🗓️
+### 06 · AI Financial Intelligence ✅
 
-- Automatic transaction classification that learns from your corrections
-- Unusual spending detection, with a plain-language reason for every flag
+- ✅ Bank-line classification that learns from your posted lines (TF-IDF + logistic regression, per business)
+- ✅ Alert inbox: unusual payments, duplicates, large one-offs, sales drops (Sri Lankan holidays excluded), each with a plain-language reason
+- ✅ Nightly refresh of forecast, anomaly scan and health score (Postgres job queue)
 - Revenue and expense trend analysis
 - Actionable recommendations
 
-### 07 · Financial Health Assessment 🗓️
+### 07 · Financial Health Assessment ✅
 
-- Liquidity, profitability, leverage, cash flow and collection indicators
-- One 0–100 health score, built from a **transparent, documented formula**
-- A breakdown showing which metrics raised or lowered the score
+- ✅ Liquidity, profitability, leverage, cash generation and collection indicators
+- ✅ One 0–100 health score from a **transparent, documented formula** ([docs/health-score.md](docs/health-score.md))
+- ✅ Each component's value, sub-score, weight and explanation
 
 ### 08 · Financial Scenario Simulator 🗓️
 
@@ -180,12 +182,11 @@ flowchart LR
 
     subgraph Core["Core backend · apps/api"]
       A[NestJS API<br/>auth · ledger · invoicing<br/>payments · reporting]
-      Q[BullMQ workers<br/>forecasts · reports · reminders]
+      Q[Job worker · Postgres queue<br/>forecasts · scans · health · recurring]
     end
 
     subgraph Data
       P[(PostgreSQL 17<br/>ledger · source of truth)]
-      R[(Redis 7<br/>cache · job queues)]
     end
 
     subgraph Intelligence["services/intelligence"]
@@ -194,20 +195,19 @@ flowchart LR
 
     W -- REST / JSON --> A
     A --> P
-    A --> R
-    Q --> R
+    Q --> P
     Q -- aggregated tenant data --> I
     I -- predictions --> Q
     Q -- stores results --> P
     A -. email .-> M[Mailpit / SMTP]
 ```
 
-### How an intelligence job runs (planned)
+### How an intelligence job runs ✅
 
 ```mermaid
 sequenceDiagram
     participant S as Scheduler / user action
-    participant Q as BullMQ worker (API)
+    participant Q as Job worker (API, Postgres queue)
     participant DB as PostgreSQL
     participant AI as Intelligence service
     S->>Q: enqueue "forecast" for business X
@@ -237,9 +237,9 @@ sequenceDiagram
 | Core backend   | NestJS, Prisma ORM                                                   | 11, 6.19         |
 | Database       | PostgreSQL (PGlite in tests and as a no-Docker fallback)             | 17 / 18          |
 | Auth           | `@nestjs/jwt`, `@node-rs/argon2`, `@nestjs/throttler`                | —                |
-| Cache and jobs | Redis · BullMQ 🗓️                                                    | 7                |
+| Jobs           | Postgres job queue (`FOR UPDATE SKIP LOCKED`, ADR 0008)              | —                |
 | Intelligence   | Python, FastAPI, Pydantic                                            | 3.12             |
-| Data and ML 🗓️ | pandas, NumPy, scikit-learn, statsmodels, XGBoost                    | —                |
+| Data and ML    | NumPy, scikit-learn (statsmodels/XGBoost in Phase 6)                 | —                |
 | Shared code    | `@finsight/shared`: `Money` on decimal.js, Zod 4 schemas             | —                |
 | Monorepo       | pnpm workspaces, Turborepo, uv (Python)                              | pnpm 10, turbo 2 |
 | Testing        | Vitest, Jest + Supertest, PGlite, fast-check, Pytest · Playwright 🗓️ | —                |
@@ -521,37 +521,37 @@ explainable **baseline** (v1), and an ML version (v2) is adopted **only if it me
 
 ### 8.1 Cash flow forecasting
 
-|                |                                                                                                                                                            |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Inputs**     | Daily historical cash flows, open AR invoices (due dates), open AP bills, recurring templates, each customer's payment-delay history                       |
-| **v1: hybrid** | **Known flows:** AR due dates shifted by each customer's median delay, AP, recurring items. **Unscheduled flows:** moving average or Holt-Winters baseline |
-| **v2**         | SARIMA / XGBoost on unscheduled flows with calendar and Sri Lankan holiday features                                                                        |
-| **Output**     | Daily projected balance for 30/60/90 days, P10–P90 band, shortage alerts                                                                                   |
-| **Evaluation** | Rolling-origin backtest; MAE, RMSE and MAPE compared with a naive forecast                                                                                 |
+|                   |                                                                                                                                                                                                                                         |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Inputs**        | Daily historical cash flows, open AR invoices (due dates), open AP bills, recurring templates, each customer's payment-delay history                                                                                                    |
+| **v1: hybrid** ✅ | **Known flows:** AR due dates shifted by each customer's median delay, AP, recurring items. **Unscheduled flows:** naive mean, same-weekday average or damped Holt-Winters, picked by backtest; 80% range calibrated on backtest errors |
+| **v2**            | SARIMA / XGBoost on unscheduled flows with calendar and Sri Lankan holiday features                                                                                                                                                     |
+| **Output**        | Daily projected balance for 30/60/90 days, P10–P90 band, shortage alerts                                                                                                                                                                |
+| **Evaluation**    | Rolling-origin backtest; MAE, RMSE and MAPE compared with a naive forecast                                                                                                                                                              |
 
 ### 8.2 Anomaly detection
 
-|                |                                                                                                                 |
-| -------------- | --------------------------------------------------------------------------------------------------------------- |
-| **v1**         | Robust z-score per category (median and MAD), deviation from the vendor's usual amount, duplicate-payment check |
-| **v2**         | Isolation Forest on amount, day of week, vendor frequency and category deviation                                |
-| **Output**     | Flag + **reason code**, e.g. _"3.8× your usual Electricity payment"_                                            |
-| **Evaluation** | Precision and recall on anomalies planted in the synthetic dataset                                              |
+|                |                                                                                                                   |
+| -------------- | ----------------------------------------------------------------------------------------------------------------- |
+| **v1** ✅      | Robust z-score per category (median and MAD), duplicate payments, large one-offs, sales drops (holidays excluded) |
+| **v2**         | Isolation Forest on amount, day of week, vendor frequency and category deviation                                  |
+| **Output**     | Flag + **reason code**, e.g. _"3.8× your usual Electricity payment"_                                              |
+| **Evaluation** | Precision and recall on anomalies planted in the synthetic dataset                                                |
 
 An anomaly means **"please review"**. It is never presented as fraud.
 
 ### 8.3 Transaction classification
 
-|                |                                                                                             |
-| -------------- | ------------------------------------------------------------------------------------------- |
-| **v1**         | Merchant and keyword rules (`Dialog` → Utilities, `Keells` → Inventory, `Uber` → Transport) |
-| **v2**         | TF-IDF + logistic regression trained on each business's corrections                         |
-| **Behaviour**  | Low-confidence predictions go to a review queue; each correction becomes training data      |
-| **Evaluation** | Macro-F1 on a held-out labelled set                                                         |
+|                |                                                                                                      |
+| -------------- | ---------------------------------------------------------------------------------------------------- |
+| **v1** ✅      | Merchant and keyword rules (`Dialog` → Utilities, `Keells` → Inventory, `Uber` → Transport)          |
+| **ML** ✅      | TF-IDF char 3–5-grams + logistic regression on each business's posted lines (≥ 20); used at p ≥ 0.60 |
+| **Behaviour**  | Low-confidence predictions go to a review queue; each correction becomes training data               |
+| **Evaluation** | Macro-F1 on a held-out labelled set                                                                  |
 
 ### 8.4 Financial health score
 
-A transparent, documented formula. **Not** an opaque ML score. Initial proposal (tuned in Phase 5):
+A transparent, documented formula. **Not** an opaque ML score. ✅
 
 | Metric                    | Measures              | Weight |
 | ------------------------- | --------------------- | ------ |
@@ -562,7 +562,18 @@ A transparent, documented formula. **Not** an opaque ML score. Initial proposal 
 | Debt-to-equity            | Leverage              | 15%    |
 
 Each metric is mapped to a 0–100 sub-score with documented piecewise bands. The UI shows each
-metric's contribution. Full definitions will go in `docs/health-score.md`.
+metric's contribution. Bands and edge cases: [docs/health-score.md](docs/health-score.md).
+
+### 8.7 Evaluation ✅
+
+`services/intelligence/evaluation/run_evaluation.py` replays the generator offline (2 profiles × 3 seeds) and writes [docs/evaluation/README.md](docs/evaluation/README.md):
+
+| Engine           | Result (synthetic data)                                                                          |
+| ---------------- | ------------------------------------------------------------------------------------------------ |
+| Forecast         | Chosen model has 20.7% lower error than naive; the 80% range holds 79% of the time out-of-sample |
+| Collection dates | 6.6 days average error vs 22.0 days using the due date                                           |
+| Anomalies        | Recall 93.8%, precision 59.4% on 64 planted anomalies                                            |
+| Classifier       | 100% accuracy on held-out noisy narrations (templated data); 85% after only 20 labelled lines    |
 
 ### 8.5 Scenario simulator
 
@@ -832,7 +843,7 @@ defaults 3000, 5433, 6379 and 8080. Check them any time with `pnpm ports:check`.
 | 5432        | PostgreSQL, native          | Shared server; FinSight uses its own `finsight` database and role |
 | 5442        | PostgreSQL, Docker          | Host port in `infrastructure/docker-compose.yml`                  |
 | 5444        | PostgreSQL, PGlite fallback | `db:pglite` script                                                |
-| 6380        | Redis, Docker               | `REDIS_URL` (from Phase 5)                                        |
+| 6380        | Redis, Docker (optional)    | Not used since ADR 0008                                           |
 | 1025 / 8025 | Mailpit SMTP / UI           | Docker                                                            |
 
 To change a port, update it in the file listed and in `apps/api/.env` (`WEB_ORIGIN` must match
@@ -878,18 +889,19 @@ Then sign in to Swagger at http://localhost:4000/docs: call `POST /api/v1/auth/l
 
 ### Environment variables (`apps/api/.env`)
 
-| Variable                   | Purpose                            | Default (dev)                                            |
-| -------------------------- | ---------------------------------- | -------------------------------------------------------- |
-| `DATABASE_URL`             | Postgres connection                | `postgresql://finsight:finsight@localhost:5432/finsight` |
-| `REDIS_URL`                | Redis connection                   | `redis://localhost:6380`                                 |
-| `API_PORT`                 | API port                           | `4000`                                                   |
-| `WEB_ORIGIN`               | Allowed CORS origin                | `http://localhost:3100`                                  |
-| `INTELLIGENCE_URL`         | Python service URL                 | `http://localhost:8000`                                  |
-| `JWT_ACCESS_SECRET`        | Access token signing (≥ 32 chars)  | dev placeholder. **Change in production**                |
-| `ACCESS_TOKEN_TTL_SECONDS` | Access token lifetime              | `900` (15 min)                                           |
-| `REFRESH_TOKEN_TTL_DAYS`   | Refresh session lifetime           | `30`                                                     |
-| `RATE_LIMIT_PER_MINUTE`    | Global per-IP request limit        | `300` (raise temporarily for bulk seeding)               |
-| `STORAGE_DIR`              | Where uploaded receipts are stored | `storage` (relative to `apps/api`, git-ignored)          |
+| Variable                     | Purpose                                                                | Default (dev)                                            |
+| ---------------------------- | ---------------------------------------------------------------------- | -------------------------------------------------------- |
+| `DATABASE_URL`               | Postgres connection                                                    | `postgresql://finsight:finsight@localhost:5432/finsight` |
+| `API_PORT`                   | API port                                                               | `4000`                                                   |
+| `WEB_ORIGIN`                 | Allowed CORS origin                                                    | `http://localhost:3100`                                  |
+| `INTELLIGENCE_URL`           | Python service URL                                                     | `http://localhost:8000`                                  |
+| `JWT_ACCESS_SECRET`          | Access token signing (≥ 32 chars)                                      | dev placeholder. **Change in production**                |
+| `ACCESS_TOKEN_TTL_SECONDS`   | Access token lifetime                                                  | `900` (15 min)                                           |
+| `REFRESH_TOKEN_TTL_DAYS`     | Refresh session lifetime                                               | `30`                                                     |
+| `RATE_LIMIT_PER_MINUTE`      | Global per-IP request limit                                            | `300` (raise temporarily for bulk seeding)               |
+| `STORAGE_DIR`                | Where uploaded receipts are stored                                     | `storage` (relative to `apps/api`, git-ignored)          |
+| `INTELLIGENCE_SERVICE_TOKEN` | Sent as `X-Service-Token`; set the same value as `INTEL_SERVICE_TOKEN` | unset in dev                                             |
+| `JOBS_ENABLED`               | Run the job worker and nightly scheduler                               | `true` (off in tests)                                    |
 
 Web: `NEXT_PUBLIC_API_URL` (default `http://localhost:4000`).
 Intelligence: `INTEL_ENVIRONMENT`, `INTEL_MODEL_DIR`, `INTEL_SERVICE_TOKEN`.
@@ -997,7 +1009,7 @@ Run from the repository root.
 
 ## 15. Testing and quality
 
-**229 automated tests** today: 204 API, 23 shared, 2 intelligence. The web app was also checked
+**250 automated tests** today: 211 API, 23 shared, 16 intelligence, plus the offline evaluation report. The web app was also checked
 visually with headless Chrome: every page in light and dark mode, plus phone width with no
 horizontal overflow. The bank import was also run end to end through the UI: 162 generated rows,
 91% classified automatically, and two "remember" decisions handled the rest.
@@ -1017,7 +1029,8 @@ horizontal overflow. The bank import was also run end to end through the UI: 162
 | Ledger e2e                    | Jest + Supertest   | VAT posting, 0.1 + 0.2, every validation error, trial balance and as-of date, reversals, DB blocks tampering, idempotency replay/reuse/release, pagination, audit completeness (19 tests)                                                                                                                                                                                                                                                                                                       |
 | Ledger properties             | **fast-check**     | 20 random sequences of postings and reversals per run: trial balance always balances and matches an independent model to the cent                                                                                                                                                                                                                                                                                                                                                               |
 | Templates and health          | Jest               | Chart-of-accounts invariants for every business type; health endpoints (18 tests)                                                                                                                                                                                                                                                                                                                                                                                                               |
-| Intelligence                  | Pytest             | Health and engine registry (2 tests)                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Intelligence e2e              | Jest + Supertest   | Forecast inputs built from the ledger without double counting, shortfall alert lifecycle, anomaly alerts deduplicated and dismissable, health metrics from statements, tenant isolation, job queue dedupe/retry/crash recovery (7 tests)                                                                                                                                                                                                                                                        |
+| Intelligence                  | Pytest             | Models, forecast bands and alerts, planted anomalies, holidays, classifier, health score maths, service token (16 tests)                                                                                                                                                                                                                                                                                                                                                                        |
 | Models 🗓️                     | Pytest + notebooks | Backtests and metrics compared with baselines                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | Browser end-to-end 🗓️         | Playwright         | Sign up → invoice → payment → dashboard                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
@@ -1100,6 +1113,11 @@ exercises HTTP → NestJS → Prisma → Postgres, triggers included.
 | PATCH                       | `/businesses/:businessId/bank-imports/:id/rows/:rowId`               | `imports.manage`                                                         | `{ decision: ACCOUNT\|INVOICE\|BILL\|SKIP\|CLEAR, remember? }`               |
 | POST                        | `/businesses/:businessId/bank-imports/:id/rows/bulk` and `/commit`   | `imports.manage`                                                         | Commit posts every READY row; safe to retry                                  |
 | DELETE                      | `/businesses/:businessId/bank-imports/:id`                           | `imports.manage`                                                         | Only if nothing was posted                                                   |
+| POST / GET                  | `/businesses/:businessId/intelligence/forecast` (`/latest`)          | `intelligence.run` / `intelligence.view`                                 | `{ horizonDays, minCash }`; stored with an input hash                        |
+| POST                        | `/businesses/:businessId/intelligence/anomalies/scan`                | `intelligence.run`                                                       | `{ windowDays }`; new findings go to the alert inbox                         |
+| POST / GET                  | `/businesses/:businessId/intelligence/health-score` (`/latest`)      | `intelligence.run` / `intelligence.view`                                 | Stored with the metrics it used                                              |
+| POST / GET                  | `/businesses/:businessId/intelligence/refresh` · `/jobs`             | `intelligence.run` / `intelligence.view`                                 | Queues recurring, forecast, scan and health score (202)                      |
+| GET / PATCH                 | `/businesses/:businessId/alerts` (`/summary`, `/:id`)                | `intelligence.view` / `intelligence.run`                                 | `{ status: OPEN\|DISMISSED\|RESOLVED, note? }`                               |
 | GET / POST / PATCH / DELETE | `/businesses/:businessId/classification-rules`                       | `imports.view` / `imports.manage`                                        | Pattern, match type, direction, account, priority                            |
 | GET / POST / PATCH          | `/businesses/:businessId/recurring-templates` (`/:id`)               | `ledger.view` / `recurring.manage`                                       | `EXPENSE` or `JOURNAL` payload                                               |
 | POST                        | `/businesses/:businessId/recurring-templates/:id/run` and `/run-due` | `recurring.manage`                                                       | `?asOf=`; idempotent                                                         |
@@ -1176,7 +1194,11 @@ An unbalanced version returns:
   - [x] Recurring templates (expense and journal), idempotent runs, upcoming cash impact
   - [x] Receipt attachments with content sniffing and tenant checks
   - [x] Web review UI; generator exports bank statements
-- [ ] **Phase 5: Intelligence v1** (weeks 8–9): BullMQ jobs, hybrid forecast + backtest, anomalies, ML classifier, health score
+- [x] **Phase 5: Intelligence v1** (weeks 8–9)
+  - [x] Postgres job queue with retries, crash recovery and a nightly scheduler (ADR 0008)
+  - [x] Hybrid forecast with backtested model choice and a calibrated 80% range; shortfall alerts
+  - [x] Anomaly detection with reasons and an alert inbox; ML classifier in bank import
+  - [x] Health score ([docs/health-score.md](docs/health-score.md)); evaluation report ([docs/evaluation](docs/evaluation/README.md))
 - [ ] **Phase 6: Simulator and v2 models** (week 10): scenarios; SARIMA/XGBoost and Isolation Forest compared against v1
 - [ ] **Phase 7: Hardening** (week 11): tenant/RBAC tests that try to break access, rate limiting, report emails, Playwright end-to-end
 - [ ] **Phase 8: Ship** (week 12): production Docker images, deployment, demo login, screenshots, video
@@ -1195,6 +1217,7 @@ An unbalanced version returns:
 | [0005](docs/adr/0005-documents-on-the-ledger.md)        | Invoices, bills, payments and expenses as documents posting to the ledger                                    |
 | [0006](docs/adr/0006-financial-statements.md)           | Statements from one ledger aggregation; no closing entries; direct-method cash flow                          |
 | [0007](docs/adr/0007-bank-import-and-classification.md) | Staged bank imports, three kinds of duplicate detection, classification v1, recurring templates, attachments |
+| [0008](docs/adr/0008-intelligence-and-job-queue.md)     | Intelligence v1 engines; Postgres job queue instead of BullMQ/Redis                                          |
 
 ## 20. Contributing conventions
 

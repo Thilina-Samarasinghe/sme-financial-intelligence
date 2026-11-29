@@ -56,6 +56,7 @@ const SOURCE_TEXT: Record<string, string> = {
   MATCH: 'open document',
   HISTORY: 'your history',
   KEYWORD: 'keyword',
+  ML: 'learned from your history',
 };
 
 export default function ImportReviewPage() {

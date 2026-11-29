@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import request from 'supertest';
 import type TestAgent from 'supertest/lib/agent';
 import { AppModule } from '../../src/app.module';
+import { IntelligenceClient } from '../../src/intelligence/intelligence.client';
 import { configureApp } from '../../src/bootstrap';
 import { loadEnv } from '../../src/config/env';
 import { PrismaService } from '../../src/prisma/prisma.service';
@@ -16,13 +17,26 @@ export interface TestApp {
   close: () => Promise<void>;
 }
 
-export async function createTestApp(): Promise<TestApp> {
+/** Default: the intelligence service is "down", so nothing depends on a Python process by accident. */
+const unavailableIntelligence: Partial<IntelligenceClient> = {
+  forecast: () => Promise.reject(new Error('intelligence service not available in tests')),
+  anomalies: () => Promise.reject(new Error('intelligence service not available in tests')),
+  classify: () => Promise.reject(new Error('intelligence service not available in tests')),
+  healthScore: () => Promise.reject(new Error('intelligence service not available in tests')),
+};
+
+export async function createTestApp(
+  opts: { intelligence?: Partial<IntelligenceClient> } = {},
+): Promise<TestApp> {
   process.env.NODE_ENV = 'test';
   process.env.JWT_ACCESS_SECRET ??= 'test-access-secret-0123456789-abcdefghij';
   process.env.STORAGE_DIR ??= join(__dirname, '..', '..', '.test-storage');
   const env = loadEnv();
 
-  const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+  const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+    .overrideProvider(IntelligenceClient)
+    .useValue(opts.intelligence ?? unavailableIntelligence)
+    .compile();
   const app = moduleRef.createNestApplication({ logger: ['error'] });
   configureApp(app, env);
   await app.init();
