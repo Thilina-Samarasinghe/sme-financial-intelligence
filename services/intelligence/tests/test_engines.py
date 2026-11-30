@@ -93,7 +93,7 @@ def test_forecast_combines_known_flows_and_backtested_model() -> None:
     )
     res = forecast(req)
 
-    assert res.model in {"weekday_average", "holt_winters", "naive_mean"}
+    assert res.model in {"weekday_average", "holt_winters", "naive_mean", "sarima", "calendar_gbm"}
     assert res.backtest.origins >= 6 and res.backtest.candidates[0].mae <= res.backtest.candidates[-1].mae
     assert len(res.daily) == 90 and [h.days for h in res.horizons] == [30, 60, 90]
 

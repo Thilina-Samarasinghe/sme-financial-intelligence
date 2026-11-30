@@ -25,6 +25,7 @@ import random
 import re
 import statistics
 import sys
+import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -38,8 +39,11 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "services" / "intelligence"))
 
 from app.anomaly_detection.detector import detect  # noqa: E402
+from app.anomaly_detection.isolation import isolation_scores  # noqa: E402
 from app.classification.classifier import classify  # noqa: E402
 from app.forecasting.engine import Z80, backtest, loo_coverage  # noqa: E402
+from app.forecasting.models import MODELS  # noqa: E402
+from app.forecasting.models_v2 import V2_MODELS  # noqa: E402
 from app.schemas import AnomalyRequest, ClassifyItem, ClassifyRequest, DailyRevenue, LabelledText, Txn  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("generate", ROOT / "datasets" / "synthetic" / "generate.py")
@@ -96,9 +100,23 @@ def eval_forecast(datasets: list[Dataset]) -> dict[str, Any]:
     naive_coverage: dict[str, list[bool]] = defaultdict(list)
     chosen_vs_naive: list[float] = []
     runs = []
+    seconds: dict[str, float] = defaultdict(float)
+    v2_wins: Counter[str] = Counter()
     for ds in datasets:
         y = daily_cash(ds)
-        scores, pairs = backtest(y, 30, origins=12, step=14)
+        scores = []
+        pairs: dict[str, list[tuple[float, float]]] = {}
+        for name, model in {**MODELS, **V2_MODELS}.items():
+            t0 = time.perf_counter()
+            sc, pr = backtest(y, 30, origins=12, step=14, models={name: model}, start=START)
+            seconds[name] += time.perf_counter() - t0
+            scores += sc
+            pairs.update(pr)
+        scores.sort(key=lambda x: x.mae)
+        best_v1 = min(x.mae for x in scores if x.model in MODELS)
+        for x in scores:
+            if x.model in V2_MODELS and x.mae < best_v1:
+                v2_wins[x.model] += 1
         by = {s.model: s.mae for s in scores}
         for s in scores:
             per_model[s.model].append(s.mae)
@@ -107,13 +125,15 @@ def eval_forecast(datasets: list[Dataset]) -> dict[str, Any]:
             coverage[s.model].append(loo_coverage(errs))  # type: ignore[arg-type]
             # v0 method, kept for comparison: daily residual sigma x sqrt(h).
             naive_coverage[s.model] += [abs(err) <= Z80 * sig for err, sig in pairs[s.model]]
-        chosen_vs_naive.append(1 - by[scores[0].model] / by["naive_mean"])
+        chosen_v1 = scores[0]  # production picks the best of all adopted candidates (v1 + v2, ADR 0009)
+        chosen_vs_naive.append(1 - by[chosen_v1.model] / by["naive_mean"])
         typical = float(np.mean([abs(y[i : i + 30].sum()) for i in range(len(y) - 30, len(y) - 30 * 12, -30)]))
         runs.append(
             {
                 "profile": ds.profile,
                 "seed": ds.seed,
-                "chosen": scores[0].model,
+                "chosen": chosen_v1.model,
+                "bestOverall": scores[0].model,
                 "mae": {k: round(v) for k, v in by.items()},
                 "typical30dNetFlow": round(typical),
             }
@@ -124,6 +144,9 @@ def eval_forecast(datasets: list[Dataset]) -> dict[str, Any]:
             "skillVsNaive": round(1 - float(np.mean(v)) / float(np.mean(per_model["naive_mean"])), 3),
             "coverage80": round(float(np.mean(coverage[m])), 3),
             "coverage80DailyResidual": round(float(np.mean(naive_coverage[m])), 3),
+            "version": "v2" if m in V2_MODELS else "v1",
+            "secondsPerBacktest": round(seconds[m] / len(datasets), 2),
+            "beatsBestV1": v2_wins[m] if m in V2_MODELS else None,
         }
         for m, v in per_model.items()
     }
@@ -204,6 +227,8 @@ def eval_anomalies(datasets: list[Dataset]) -> dict[str, Any]:
     found: Counter[str] = Counter()
     planted: Counter[str] = Counter()
     false_kinds: Counter[str] = Counter()
+    cmp = {"v1": [0, 0], "iforest": [0, 0]}  # [true flags, flags] on payments
+    pay_planted = 0
     for ds in datasets:
         txns: list[Txn] = []
         revenue: dict[date, float] = defaultdict(float)
@@ -248,6 +273,20 @@ def eval_anomalies(datasets: list[Dataset]) -> dict[str, Any]:
                 dailyRevenue=[DailyRevenue(date=d, amount=f"{v:.2f}") for d, v in sorted(revenue.items())],
             )
         )
+        pay_truth = {
+            k: v for k, v in truth.items() if not k.startswith("revenue:") and ds.entries[int(k[1:])].day >= window
+        }
+        pay_planted += len(pay_truth)
+        v1_ids = {f.id for f in res.flags if f.kind != "REVENUE_DROP"}
+        scores = isolation_scores(
+            AnomalyRequest(
+                asOf=gen.add_months(START, MONTHS) - timedelta(days=1), windowStart=window, transactions=txns
+            )
+        )
+        top = set(sorted(scores, key=lambda k: -scores[k])[: len(v1_ids)])
+        for name, ids in (("v1", v1_ids), ("iforest", top)):
+            cmp[name][0] += len(ids & set(pay_truth))
+            cmp[name][1] += len(ids)
         hit: set[str] = set()
         for f in res.flags:
             label = truth.get(f.id)
@@ -276,6 +315,17 @@ def eval_anomalies(datasets: list[Dataset]) -> dict[str, Any]:
             for k in sorted(planted)
         },
         "unlabelledFlagsByKind": dict(false_kinds),
+        "paymentsComparison": {
+            "plantedPaymentAnomalies": pay_planted,
+            **{
+                name: {
+                    "flags": n,
+                    "precision": round(tp / n, 3) if n else None,
+                    "recall": round(tp / pay_planted, 3) if pay_planted else None,
+                }
+                for name, (tp, n) in cmp.items()
+            },
+        },
     }
 
 
@@ -400,6 +450,8 @@ def render(r: dict[str, Any]) -> str:
         "weekday_average": "Same-weekday average",
         "holt_winters": "Holt-Winters (damped, weekly)",
         "naive_mean": "Naive 28-day mean (baseline)",
+        "sarima": "SARIMA (1,0,1)(1,0,1)7 (v2)",
+        "calendar_gbm": "Calendar gradient boosting (v2)",
     }
     lines = [
         "# Intelligence engines: evaluation report",
@@ -416,12 +468,12 @@ def render(r: dict[str, Any]) -> str:
         f"Rolling-origin backtest: {f['origins']} origins, 14 days apart, each predicting the next {f['horizonDays']} days' cumulative cash movement "
         "from only the data before it. Known flows (invoices, bills, recurring items) are added on top in production and are not part of this error.",
         "",
-        "| Model | Mean abs. error (30-day total) | Skill vs naive | 80% range held | (with daily-residual bands) |",
-        "|---|---:|---:|---:|---:|",
+        "| Model | Mean abs. error (30-day total) | Skill vs naive | 80% range held | (with daily-residual bands) | Backtest time |",
+        "|---|---:|---:|---:|---:|---:|",
     ]
     for m, s in sorted(f["summary"].items(), key=lambda kv: kv[1]["meanMae"]):
         lines.append(
-            f"| {names.get(m, m)} | {lkr(s['meanMae'])} | {s['skillVsNaive'] * 100:+.1f}% | {pct(s['coverage80'])} | {pct(s['coverage80DailyResidual'])} |"
+            f"| {names.get(m, m)} | {lkr(s['meanMae'])} | {s['skillVsNaive'] * 100:+.1f}% | {pct(s['coverage80'])} | {pct(s['coverage80DailyResidual'])} | {s['secondsPerBacktest']} s |"
         )
     typical = statistics.mean(x["typical30dNetFlow"] for x in f["runs"])
     chosen = Counter(x["chosen"] for x in f["runs"])
@@ -430,6 +482,13 @@ def render(r: dict[str, Any]) -> str:
         f"- The model picked automatically by the backtest beats the naive baseline by **{f['chosenSkillVsNaive'] * 100:.1f}%** on average "
         f"(picked: {', '.join(f'{names.get(m, m)} x{n}' for m, n in chosen.most_common())}).",
         f"- For scale: the typical absolute 30-day net cash movement is {lkr(typical)}.",
+        "- **v2 candidates (Phase 6):** "
+        + "; ".join(
+            f"{names.get(m, m)} beat the best v1 model in {s['beatsBestV1']} of {len(f['runs'])} businesses"
+            for m, s in f["summary"].items()
+            if s["version"] == "v2"
+        )
+        + ". Adoption decision: ADR 0009.",
         "- An 80% range should hold about 80% of the time: well above means the bands are too wide (cautious), well below means overconfident. "
         "Production calibrates the range on the model's own backtest errors and this column checks it out-of-sample (leave-one-out). "
         "The last column is the first approach (daily residual spread x sqrt(days)), kept to show why it was replaced: lumpy monthly items "
@@ -470,6 +529,17 @@ def render(r: dict[str, Any]) -> str:
             'Flagging them for a one-click review ("Not a problem" in the alert inbox) is the intended trade-off: '
             "recall matters more than precision for money leaving the business.",
         ]
+    pc = a["paymentsComparison"]
+    lines += [
+        "",
+        f"**v1 rules vs Isolation Forest (v2)** on the {pc['plantedPaymentAnomalies']} planted payment anomalies, "
+        "with Isolation Forest allowed exactly as many flags per business as the rules raised:",
+        "",
+        "| Method | Flags | Precision | Recall |",
+        "|---|---:|---:|---:|",
+        f"| v1 rules | {pc['v1']['flags']} | {pct(pc['v1']['precision'])} | {pct(pc['v1']['recall'])} |",
+        f"| Isolation Forest | {pc['iforest']['flags']} | {pct(pc['iforest']['precision'])} | {pct(pc['iforest']['recall'])} |",
+    ]
     s = k["summary"]
     lines += [
         "",

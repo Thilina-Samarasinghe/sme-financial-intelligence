@@ -20,6 +20,7 @@ from datetime import timedelta
 
 import numpy as np
 
+from app.calendar_lk import FIXED_HOLIDAYS
 from app.schemas import AnomalyFlag, AnomalyRequest, AnomalyResponse, Txn, money
 
 MIN_HISTORY = 6
@@ -27,18 +28,6 @@ Z_THRESHOLD = 4.0
 DUPLICATE_DAYS = 3
 DROP_RATIO = 0.30
 ONE_OFF_MULTIPLE = 3.0
-
-#: Fixed-date Sri Lankan public holidays (month, day) on which trading is expected to be low.
-#: Poya and other lunar holidays move every year: the API passes those in `holidays`.
-FIXED_HOLIDAYS = {
-    (1, 1): "New Year's Day",
-    (2, 4): "Independence Day",
-    (4, 13): "Sinhala and Tamil New Year's Eve",
-    (4, 14): "Sinhala and Tamil New Year",
-    (4, 15): "the day after the Sinhala and Tamil New Year",
-    (5, 1): "May Day",
-    (12, 25): "Christmas Day",
-}
 
 
 def _fmt(x: float) -> str:

@@ -17,7 +17,7 @@ const envSchema = z.object({
   STORAGE_DIR: z.string().min(1).default('storage'),
   /** Shared secret sent as X-Service-Token to the intelligence service (set the same INTEL_SERVICE_TOKEN there). */
   INTELLIGENCE_SERVICE_TOKEN: z.string().min(16).optional(),
-  INTELLIGENCE_TIMEOUT_MS: z.coerce.number().int().min(500).max(120000).default(20000),
+  INTELLIGENCE_TIMEOUT_MS: z.coerce.number().int().min(500).max(180000).default(60000),
   /** Run the background job worker and nightly scheduler in this process. */
   JOBS_ENABLED: z
     .enum(['true', 'false'])

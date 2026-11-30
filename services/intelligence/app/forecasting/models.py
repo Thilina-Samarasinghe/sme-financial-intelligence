@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import date
 
 import numpy as np
 
@@ -22,7 +23,7 @@ class Fit:
     residuals: Array
 
 
-def naive_mean(y: Array, h: int, window: int = 28) -> Fit:
+def naive_mean(y: Array, h: int, window: int = 28, *, start: date | None = None) -> Fit:
     """Average of the last `window` days, flat."""
     w = y[-window:] if len(y) >= 1 else np.zeros(1)
     level = float(np.mean(w)) if len(w) else 0.0
@@ -30,7 +31,7 @@ def naive_mean(y: Array, h: int, window: int = 28) -> Fit:
     return Fit(np.full(h, level), y - fitted)
 
 
-def weekday_average(y: Array, h: int, weeks: int = 8) -> Fit:
+def weekday_average(y: Array, h: int, weeks: int = 8, *, start: date | None = None) -> Fit:
     """Same-weekday average of the last `weeks` observed weeks, repeated weekly.
 
     Every forecast day uses the latest `weeks` observations of its weekday, so the
@@ -69,7 +70,7 @@ def _holt_winters_run(
     return level, trend, season, fitted
 
 
-def holt_winters(y: Array, h: int, m: int = 7) -> Fit:
+def holt_winters(y: Array, h: int, m: int = 7, *, start: date | None = None) -> Fit:
     """Additive Holt-Winters with damped trend and weekly seasonality.
 
     Smoothing parameters are chosen by a small grid search minimising in-sample
@@ -95,7 +96,8 @@ def holt_winters(y: Array, h: int, m: int = 7) -> Fit:
     return Fit(out, y - fitted)
 
 
-MODELS: dict[str, Callable[[Array, int], Fit]] = {
+#: Production candidates (v1). v2 candidates live in models_v2.py until the evaluation adopts them.
+MODELS: dict[str, Callable[..., Fit]] = {
     "naive_mean": naive_mean,
     "weekday_average": weekday_average,
     "holt_winters": holt_winters,

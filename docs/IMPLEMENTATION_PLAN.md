@@ -19,7 +19,7 @@
 | 3. Reports and dashboard ✅ | 6     | P&L, balance sheet, cash flow statement, KPI cards, Recharts trends                                                                                             | Dashboard numbers match the trial balance                                                            |
 | 4. Data ingestion ✅        | 7     | Bank CSV import + mapping, duplicate detection, rule-based classification, receipts, recurring templates                                                        | A 3-month statement imports with one review pass                                                     |
 | 5. Intelligence v1 ✅       | 8–9   | Postgres job queue (ADR 0008), FastAPI contract, hybrid forecast + backtest, statistical anomalies, ML classifier with feedback, health score                   | Forecast with intervals, alert inbox, evaluation report in `docs/`                                   |
-| 6. Simulator + v2 models    | 10    | Scenario builder/comparison; SARIMA/XGBoost and Isolation Forest compared against v1                                                                            | Honest v1-vs-v2 metrics                                                                              |
+| 6. Simulator + v2 models ✅ | 10    | Scenario builder/comparison; SARIMA/XGBoost and Isolation Forest compared against v1                                                                            | Honest v1-vs-v2 metrics                                                                              |
 | 7. Hardening                | 11    | RBAC/tenant tests that try to break access, rate limiting, Swagger, scheduled report emails                                                                     | Playwright golden path passes in CI                                                                  |
 | 8. Ship                     | 12    | Production compose, deploy, demo login + seeded data, README, screenshots, video                                                                                | A stranger can try it in 30 seconds                                                                  |
 
@@ -45,4 +45,4 @@ Every alert carries a human-readable reason code. Anomalies are "please review",
 Added so far: `customers`, `suppliers`, `tax_codes`, invoices, bills, `payments`, `expenses`,
 `recurring_templates`, `bank_imports`/`bank_import_rows`, `attachments`, and in Phase 5 `jobs`,
 `financial_forecasts`, `alerts` (replaces the planned `anomaly_events`) and `health_scores`.
-Still to add: `budgets`, `scenarios`.
+Phase 6 added `scenarios`. Still to add: `budgets`.

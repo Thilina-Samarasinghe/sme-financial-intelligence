@@ -172,19 +172,7 @@ export class InputsService {
           AND e.date BETWEEN ${from}::date AND ${asOf}::date
           AND NOT EXISTS (SELECT 1 FROM journal_entries r WHERE r.reverses_entry_id = e.id)
         ORDER BY e.date, e.created_at`,
-      this.prisma.$queryRaw<Array<{ date: string; amount: string }>>`
-        SELECT e.date::text AS date, SUM(l.credit - l.debit)::text AS amount
-        FROM journal_lines l
-        JOIN journal_entries e ON e.id = l.entry_id
-        JOIN accounts a ON a.id = l.account_id
-        WHERE l.business_id = ${ctx.businessId}::uuid AND e.status = 'POSTED'
-          AND a.type = 'REVENUE' AND COALESCE(a.subtype, '') <> 'OTHER_INCOME'
-          AND e.date BETWEEN ${from}::date AND ${asOf}::date
-          AND EXISTS (
-            SELECT 1 FROM journal_lines cl JOIN accounts ca ON ca.id = cl.account_id
-            WHERE cl.entry_id = e.id AND ca.type = 'ASSET' AND ca.subtype IN ('CASH', 'BANK')
-          )
-        GROUP BY e.date ORDER BY e.date`,
+      this.cashSales(ctx.businessId, from, asOf),
     ]);
     return {
       asOf,
@@ -203,6 +191,32 @@ export class InputsService {
         amount: Money.of(s.amount, ctx.currency).toJSON().amount,
       })),
     };
+  }
+
+  /** Daily cash sales (revenue received straight into cash or bank) between two dates. */
+  private cashSales(businessId: string, from: string, to: string) {
+    return this.prisma.$queryRaw<Array<{ date: string; amount: string }>>`
+        SELECT e.date::text AS date, SUM(l.credit - l.debit)::text AS amount
+        FROM journal_lines l
+        JOIN journal_entries e ON e.id = l.entry_id
+        JOIN accounts a ON a.id = l.account_id
+        WHERE l.business_id = ${businessId}::uuid AND e.status = 'POSTED'
+          AND a.type = 'REVENUE' AND COALESCE(a.subtype, '') <> 'OTHER_INCOME'
+          AND e.date BETWEEN ${from}::date AND ${to}::date
+          AND EXISTS (
+            SELECT 1 FROM journal_lines cl JOIN accounts ca ON ca.id = cl.account_id
+            WHERE cl.entry_id = e.id AND ca.type = 'ASSET' AND ca.subtype IN ('CASH', 'BANK')
+          )
+        GROUP BY e.date ORDER BY e.date`;
+  }
+
+  /** A year of daily cash sales: the baseline that a scenario's sales change is applied to. */
+  async salesHistory(ctx: IntelCtx, asOf: string): Promise<Array<{ date: string; net: string }>> {
+    const rows = await this.cashSales(ctx.businessId, addDays(asOf, -(HISTORY_DAYS - 1)), asOf);
+    return rows.map((r) => ({
+      date: r.date,
+      net: Money.of(r.amount, ctx.currency).toJSON().amount,
+    }));
   }
 
   /** Health score inputs from the statements, all as of the same date. */

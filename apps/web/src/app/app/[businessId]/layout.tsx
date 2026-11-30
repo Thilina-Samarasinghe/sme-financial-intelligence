@@ -14,6 +14,7 @@ const NAV = [
   ['/forecast', 'Cash forecast'],
   ['/alerts', 'Alerts'],
   ['/health', 'Health score'],
+  ['/scenarios', 'Scenarios'],
   ['/reports/profit-and-loss', 'Profit & loss'],
   ['/reports/balance-sheet', 'Balance sheet'],
   ['/reports/cash-flow', 'Cash flow'],

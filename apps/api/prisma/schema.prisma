@@ -121,6 +121,7 @@ model Business {
   forecasts            FinancialForecast[]
   alerts               Alert[]
   healthScores         HealthScore[]
+  scenarios            Scenario[]
 
   @@map("businesses")
 }
@@ -958,4 +959,22 @@ model HealthScore {
 
   @@index([businessId, createdAt])
   @@map("health_scores")
+}
+
+/// A saved what-if scenario (Phase 6): a named list of adjustments, re-run against the latest data.
+model Scenario {
+  id          String   @id @default(uuid()) @db.Uuid
+  businessId  String   @map("business_id") @db.Uuid
+  name        String
+  /// Adjustments as validated by `scenarioAdjustmentSchema` (packages/shared).
+  adjustments Json
+  createdById String?  @map("created_by_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, name])
+  @@index([businessId, updatedAt])
+  @@map("scenarios")
 }

@@ -1,35 +1,65 @@
 {
-  "generatedOn": "2026-11-29",
+  "generatedOn": "2026-11-30",
   "forecast": {
     "horizonDays": 30,
     "origins": 12,
     "summary": {
+      "calendar_gbm": {
+        "meanMae": 129560,
+        "skillVsNaive": 0.458,
+        "coverage80": 0.722,
+        "coverage80DailyResidual": 0.875,
+        "version": "v2",
+        "secondsPerBacktest": 4.04,
+        "beatsBestV1": 6
+      },
+      "sarima": {
+        "meanMae": 116196,
+        "skillVsNaive": 0.514,
+        "coverage80": 0.806,
+        "coverage80DailyResidual": 1.0,
+        "version": "v2",
+        "secondsPerBacktest": 11.19,
+        "beatsBestV1": 6
+      },
       "weekday_average": {
         "meanMae": 188104,
         "skillVsNaive": 0.213,
         "coverage80": 0.792,
-        "coverage80DailyResidual": 1.0
+        "coverage80DailyResidual": 1.0,
+        "version": "v1",
+        "secondsPerBacktest": 0.1,
+        "beatsBestV1": null
       },
       "naive_mean": {
         "meanMae": 238963,
         "skillVsNaive": 0.0,
         "coverage80": 0.792,
-        "coverage80DailyResidual": 1.0
+        "coverage80DailyResidual": 1.0,
+        "version": "v1",
+        "secondsPerBacktest": 0.06,
+        "beatsBestV1": null
       },
       "holt_winters": {
         "meanMae": 333303,
         "skillVsNaive": -0.395,
         "coverage80": 0.736,
-        "coverage80DailyResidual": 0.931
+        "coverage80DailyResidual": 0.931,
+        "version": "v1",
+        "secondsPerBacktest": 0.85,
+        "beatsBestV1": null
       }
     },
-    "chosenSkillVsNaive": 0.207,
+    "chosenSkillVsNaive": 0.535,
     "runs": [
       {
         "profile": "cafe",
         "seed": 11,
-        "chosen": "weekday_average",
+        "chosen": "calendar_gbm",
+        "bestOverall": "calendar_gbm",
         "mae": {
+          "calendar_gbm": 113893,
+          "sarima": 132461,
           "weekday_average": 184287,
           "naive_mean": 193795,
           "holt_winters": 269175
@@ -39,8 +69,11 @@
       {
         "profile": "cafe",
         "seed": 23,
-        "chosen": "weekday_average",
+        "chosen": "sarima",
+        "bestOverall": "sarima",
         "mae": {
+          "sarima": 150145,
+          "calendar_gbm": 150982,
           "weekday_average": 206848,
           "naive_mean": 246287,
           "holt_winters": 295295
@@ -50,8 +83,11 @@
       {
         "profile": "cafe",
         "seed": 42,
-        "chosen": "weekday_average",
+        "chosen": "sarima",
+        "bestOverall": "sarima",
         "mae": {
+          "sarima": 75263,
+          "calendar_gbm": 114012,
           "weekday_average": 126253,
           "naive_mean": 179773,
           "holt_winters": 232957
@@ -61,8 +97,11 @@
       {
         "profile": "retail",
         "seed": 11,
-        "chosen": "weekday_average",
+        "chosen": "sarima",
+        "bestOverall": "sarima",
         "mae": {
+          "sarima": 109373,
+          "calendar_gbm": 151361,
           "weekday_average": 214178,
           "naive_mean": 257003,
           "holt_winters": 373587
@@ -72,8 +111,11 @@
       {
         "profile": "retail",
         "seed": 23,
-        "chosen": "weekday_average",
+        "chosen": "sarima",
+        "bestOverall": "sarima",
         "mae": {
+          "sarima": 85289,
+          "calendar_gbm": 127183,
           "weekday_average": 152619,
           "naive_mean": 210478,
           "holt_winters": 418956
@@ -83,8 +125,11 @@
       {
         "profile": "retail",
         "seed": 42,
-        "chosen": "weekday_average",
+        "chosen": "calendar_gbm",
+        "bestOverall": "calendar_gbm",
         "mae": {
+          "calendar_gbm": 119931,
+          "sarima": 144646,
           "weekday_average": 244438,
           "naive_mean": 346444,
           "holt_winters": 409852
@@ -150,6 +195,19 @@
     "unlabelledFlagsByKind": {
       "LARGE_ONE_OFF": 7,
       "AMOUNT_OUTLIER": 34
+    },
+    "paymentsComparison": {
+      "plantedPaymentAnomalies": 40,
+      "v1": {
+        "flags": 77,
+        "precision": 0.481,
+        "recall": 0.925
+      },
+      "iforest": {
+        "flags": 77,
+        "precision": 0.299,
+        "recall": 0.575
+      }
     }
   },
   "classifier": {

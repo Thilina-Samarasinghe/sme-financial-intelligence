@@ -144,11 +144,12 @@ added later without a schema rewrite.
 - ✅ One 0–100 health score from a **transparent, documented formula** ([docs/health-score.md](docs/health-score.md))
 - ✅ Each component's value, sub-score, weight and explanation
 
-### 08 · Financial Scenario Simulator 🗓️
+### 08 · Financial Scenario Simulator ✅
 
-- What-if analysis: salary increases, a sales decline, expense growth, new hires, large inventory purchases
-- Projected cash balance compared side by side with the baseline forecast
-- Saved scenarios
+- ✅ What-if analysis: sales change, new hires (with EPF 12% + ETF 3%), monthly costs, one-off purchases or loans, customers paying later
+- ✅ Scenario cash balance compared with the baseline forecast, with its 80% range and shortfall alerts
+- ✅ Every rupee of difference itemised per change
+- ✅ Saved scenarios, re-run against the latest data
 
 ### Platform features
 
@@ -239,7 +240,7 @@ sequenceDiagram
 | Auth           | `@nestjs/jwt`, `@node-rs/argon2`, `@nestjs/throttler`                | —                |
 | Jobs           | Postgres job queue (`FOR UPDATE SKIP LOCKED`, ADR 0008)              | —                |
 | Intelligence   | Python, FastAPI, Pydantic                                            | 3.12             |
-| Data and ML    | NumPy, scikit-learn (statsmodels/XGBoost in Phase 6)                 | —                |
+| Data and ML    | NumPy, scikit-learn, statsmodels                                     | —                |
 | Shared code    | `@finsight/shared`: `Money` on decimal.js, Zod 4 schemas             | —                |
 | Monorepo       | pnpm workspaces, Turborepo, uv (Python)                              | pnpm 10, turbo 2 |
 | Testing        | Vitest, Jest + Supertest, PGlite, fast-check, Pytest · Playwright 🗓️ | —                |
@@ -521,22 +522,22 @@ explainable **baseline** (v1), and an ML version (v2) is adopted **only if it me
 
 ### 8.1 Cash flow forecasting
 
-|                   |                                                                                                                                                                                                                                         |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Inputs**        | Daily historical cash flows, open AR invoices (due dates), open AP bills, recurring templates, each customer's payment-delay history                                                                                                    |
-| **v1: hybrid** ✅ | **Known flows:** AR due dates shifted by each customer's median delay, AP, recurring items. **Unscheduled flows:** naive mean, same-weekday average or damped Holt-Winters, picked by backtest; 80% range calibrated on backtest errors |
-| **v2**            | SARIMA / XGBoost on unscheduled flows with calendar and Sri Lankan holiday features                                                                                                                                                     |
-| **Output**        | Daily projected balance for 30/60/90 days, P10–P90 band, shortage alerts                                                                                                                                                                |
-| **Evaluation**    | Rolling-origin backtest; MAE, RMSE and MAPE compared with a naive forecast                                                                                                                                                              |
+|                   |                                                                                                                                                                                                                                                                                     |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Inputs**        | Daily historical cash flows, open AR invoices (due dates), open AP bills, recurring templates, each customer's payment-delay history                                                                                                                                                |
+| **v1: hybrid** ✅ | **Known flows:** AR due dates shifted by each customer's median delay, AP, recurring items. **Unscheduled flows:** naive mean, same-weekday average or damped Holt-Winters, picked by backtest; 80% range calibrated on backtest errors                                             |
+| **v2** ✅         | SARIMA (1,0,1)(1,0,1)₇ and calendar gradient boosting (paydays, month ends, Sri Lankan holidays) join the candidate pool: −51% / −46% error vs naive, against −21% for the best v1 model. XGBoost replaced by scikit-learn HistGradientBoosting (same family, no 200 MB dependency) |
+| **Output**        | Daily projected balance for 30/60/90 days, P10–P90 band, shortage alerts                                                                                                                                                                                                            |
+| **Evaluation**    | Rolling-origin backtest; MAE, RMSE and MAPE compared with a naive forecast                                                                                                                                                                                                          |
 
 ### 8.2 Anomaly detection
 
-|                |                                                                                                                   |
-| -------------- | ----------------------------------------------------------------------------------------------------------------- |
-| **v1** ✅      | Robust z-score per category (median and MAD), duplicate payments, large one-offs, sales drops (holidays excluded) |
-| **v2**         | Isolation Forest on amount, day of week, vendor frequency and category deviation                                  |
-| **Output**     | Flag + **reason code**, e.g. _"3.8× your usual Electricity payment"_                                              |
-| **Evaluation** | Precision and recall on anomalies planted in the synthetic dataset                                                |
+|                |                                                                                                                                         |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| **v1** ✅      | Robust z-score per category (median and MAD), duplicate payments, large one-offs, sales drops (holidays excluded)                       |
+| **v2** ❌      | Isolation Forest evaluated and **not adopted**: 57.5% recall / 29.9% precision vs 92.5% / 48.1% for the v1 rules at the same flag count |
+| **Output**     | Flag + **reason code**, e.g. _"3.8× your usual Electricity payment"_                                                                    |
+| **Evaluation** | Precision and recall on anomalies planted in the synthetic dataset                                                                      |
 
 An anomaly means **"please review"**. It is never presented as fraud.
 
@@ -577,9 +578,11 @@ metric's contribution. Bands and edge cases: [docs/health-score.md](docs/health-
 
 ### 8.5 Scenario simulator
 
-Applies adjustments (for example _sales −20%_, _+1 employee at LKR 80,000 + EPF/ETF_,
-_LKR 500,000 inventory purchase in week 3_) to the forecast engine's inputs, then compares the
-projected cash with the baseline. Deterministic and fully unit-tested.
+✅ **Delta method** ([ADR 0009](docs/adr/0009-scenarios-and-v2-models.md)): the baseline forecast is computed once; each
+adjustment (_sales −20%_, _+1 employee at LKR 80,000 + EPF/ETF_, _LKR 500,000 stock purchase_, _customers pay
+30 days later_) becomes dated cash flows added to P10/P50/P90. The difference comes only from what was changed,
+and each adjustment's total is listed. A stored forecast with the same input hash is reused as the baseline
+(0.3 s instead of ~15 s). Deterministic and unit-tested with hand-computed answers.
 
 ### 8.6 Synthetic data ✅
 
@@ -1009,7 +1012,7 @@ Run from the repository root.
 
 ## 15. Testing and quality
 
-**250 automated tests** today: 211 API, 23 shared, 16 intelligence, plus the offline evaluation report. The web app was also checked
+**264 automated tests** today: 216 API, 23 shared, 25 intelligence, plus the offline evaluation report. The web app was also checked
 visually with headless Chrome: every page in light and dark mode, plus phone width with no
 horizontal overflow. The bank import was also run end to end through the UI: 162 generated rows,
 91% classified automatically, and two "remember" decisions handled the rest.
@@ -1030,7 +1033,8 @@ horizontal overflow. The bank import was also run end to end through the UI: 162
 | Ledger properties             | **fast-check**     | 20 random sequences of postings and reversals per run: trial balance always balances and matches an independent model to the cent                                                                                                                                                                                                                                                                                                                                                               |
 | Templates and health          | Jest               | Chart-of-accounts invariants for every business type; health endpoints (18 tests)                                                                                                                                                                                                                                                                                                                                                                                                               |
 | Intelligence e2e              | Jest + Supertest   | Forecast inputs built from the ledger without double counting, shortfall alert lifecycle, anomaly alerts deduplicated and dismissable, health metrics from statements, tenant isolation, job queue dedupe/retry/crash recovery (7 tests)                                                                                                                                                                                                                                                        |
-| Intelligence                  | Pytest             | Models, forecast bands and alerts, planted anomalies, holidays, classifier, health score maths, service token (16 tests)                                                                                                                                                                                                                                                                                                                                                                        |
+| Scenarios e2e                 | Jest + Supertest   | Simulator input (baseline, a year of cash sales, validated adjustments), stored-baseline reuse by input hash, invalid adjustments, saved scenarios with audit trail, tenant isolation (5 tests)                                                                                                                                                                                                                                                                                                 |
+| Intelligence                  | Pytest             | Models (v1 and v2), forecast bands and alerts, planted anomalies, holidays, classifier, health score maths, scenarios with hand-computed effects, Isolation Forest, service token (25 tests)                                                                                                                                                                                                                                                                                                    |
 | Models 🗓️                     | Pytest + notebooks | Backtests and metrics compared with baselines                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | Browser end-to-end 🗓️         | Playwright         | Sign up → invoice → payment → dashboard                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
@@ -1117,6 +1121,8 @@ exercises HTTP → NestJS → Prisma → Postgres, triggers included.
 | POST                        | `/businesses/:businessId/intelligence/anomalies/scan`                | `intelligence.run`                                                       | `{ windowDays }`; new findings go to the alert inbox                         |
 | POST / GET                  | `/businesses/:businessId/intelligence/health-score` (`/latest`)      | `intelligence.run` / `intelligence.view`                                 | Stored with the metrics it used                                              |
 | POST / GET                  | `/businesses/:businessId/intelligence/refresh` · `/jobs`             | `intelligence.run` / `intelligence.view`                                 | Queues recurring, forecast, scan and health score (202)                      |
+| POST                        | `/businesses/:businessId/scenarios/run`                              | `intelligence.run`                                                       | `{ adjustments[], horizonDays, minCash }` → baseline vs scenario             |
+| GET / POST / PUT / DELETE   | `/businesses/:businessId/scenarios` (`/:id`)                         | `intelligence.view` / `intelligence.run`                                 | Saved scenarios `{ name, adjustments[] }`; names unique per business         |
 | GET / PATCH                 | `/businesses/:businessId/alerts` (`/summary`, `/:id`)                | `intelligence.view` / `intelligence.run`                                 | `{ status: OPEN\|DISMISSED\|RESOLVED, note? }`                               |
 | GET / POST / PATCH / DELETE | `/businesses/:businessId/classification-rules`                       | `imports.view` / `imports.manage`                                        | Pattern, match type, direction, account, priority                            |
 | GET / POST / PATCH          | `/businesses/:businessId/recurring-templates` (`/:id`)               | `ledger.view` / `recurring.manage`                                       | `EXPENSE` or `JOURNAL` payload                                               |
@@ -1199,7 +1205,10 @@ An unbalanced version returns:
   - [x] Hybrid forecast with backtested model choice and a calibrated 80% range; shortfall alerts
   - [x] Anomaly detection with reasons and an alert inbox; ML classifier in bank import
   - [x] Health score ([docs/health-score.md](docs/health-score.md)); evaluation report ([docs/evaluation](docs/evaluation/README.md))
-- [ ] **Phase 6: Simulator and v2 models** (week 10): scenarios; SARIMA/XGBoost and Isolation Forest compared against v1
+- [x] **Phase 6: Simulator and v2 models** (week 10)
+  - [x] Scenario simulator (delta method), saved scenarios, comparison chart and itemised effects
+  - [x] SARIMA and calendar gradient boosting adopted after beating v1 in 6/6 businesses
+  - [x] Isolation Forest evaluated and rejected; v1-vs-v2 metrics in [docs/evaluation](docs/evaluation/README.md)
 - [ ] **Phase 7: Hardening** (week 11): tenant/RBAC tests that try to break access, rate limiting, report emails, Playwright end-to-end
 - [ ] **Phase 8: Ship** (week 12): production Docker images, deployment, demo login, screenshots, video
 
@@ -1218,6 +1227,7 @@ An unbalanced version returns:
 | [0006](docs/adr/0006-financial-statements.md)           | Statements from one ledger aggregation; no closing entries; direct-method cash flow                          |
 | [0007](docs/adr/0007-bank-import-and-classification.md) | Staged bank imports, three kinds of duplicate detection, classification v1, recurring templates, attachments |
 | [0008](docs/adr/0008-intelligence-and-job-queue.md)     | Intelligence v1 engines; Postgres job queue instead of BullMQ/Redis                                          |
+| [0009](docs/adr/0009-scenarios-and-v2-models.md)        | Scenario simulator (delta method); v2 models adopted or rejected by the evaluation                           |
 
 ## 20. Contributing conventions
 

@@ -1,5 +1,5 @@
 import { HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
-import type { ForecastResult } from '@finsight/shared';
+import type { ForecastResult, ScenarioAdjustment, ScenarioResult } from '@finsight/shared';
 import { AppError } from '../common/app-error';
 import { ENV, type Env } from '../config/env';
 
@@ -68,6 +68,13 @@ export interface ClassifyResponse {
   }>;
 }
 
+export interface ScenarioRequest {
+  base: ForecastRequest;
+  salesHistory: Array<{ date: string; net: string }>;
+  adjustments: ScenarioAdjustment[];
+  baseline?: ForecastResult;
+}
+
 export interface HealthRequest {
   asOf: string;
   metrics: Record<
@@ -127,6 +134,12 @@ export class IntelligenceClient {
 
   healthScore(req: HealthRequest): Promise<HealthResponse> {
     return this.post('/v1/health-score', req);
+  }
+
+  scenario(
+    req: ScenarioRequest,
+  ): Promise<Omit<ScenarioResult, 'asOf' | 'openingCash' | 'baselineReused'>> {
+    return this.post('/v1/scenario', req);
   }
 
   private async post<T>(

@@ -16,6 +16,7 @@ from app.classification.classifier import classify
 from app.config import get_settings
 from app.financial_health.score import score
 from app.forecasting.engine import forecast
+from app.scenarios.engine import simulate
 from app.schemas import (
     AnomalyRequest,
     AnomalyResponse,
@@ -25,11 +26,13 @@ from app.schemas import (
     ForecastResponse,
     HealthRequest,
     HealthResponse,
+    ScenarioRequest,
+    ScenarioResponse,
 )
 
 app = FastAPI(
     title="FinSight Intelligence Service",
-    version="0.2.0",
+    version="0.3.0",
     description="Forecasting, anomaly detection, classification and health scoring. Stateless compute.",
 )
 
@@ -68,7 +71,9 @@ ENGINES: list[Engine] = [
     ),
     Engine(name="classification", status="ml", description="TF-IDF char n-grams + logistic regression per business."),
     Engine(name="financial_health", status="baseline", description="Transparent weighted ratio bands."),
-    Engine(name="scenarios", status="planned", description="What-if adjustments on the forecast (Phase 6)."),
+    Engine(
+        name="scenarios", status="baseline", description="What-if adjustments applied to the forecast (delta method)."
+    ),
 ]
 
 
@@ -100,3 +105,8 @@ def classify_endpoint(req: ClassifyRequest) -> ClassifyResponse:
 @app.post("/v1/health-score", response_model=HealthResponse, tags=["health-score"], dependencies=[Auth])
 def health_score_endpoint(req: HealthRequest) -> HealthResponse:
     return score(req)
+
+
+@app.post("/v1/scenario", response_model=ScenarioResponse, tags=["scenarios"], dependencies=[Auth])
+def scenario_endpoint(req: ScenarioRequest) -> ScenarioResponse:
+    return simulate(req)

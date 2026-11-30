@@ -254,3 +254,92 @@ class HealthResponse(BaseModel):
     grade: Literal["Strong", "Healthy", "Watch", "At risk"]
     components: list[HealthComponent]
     method: str
+
+
+# ---------------------------------------------------------------------------
+# Scenarios (Phase 6)
+# ---------------------------------------------------------------------------
+
+
+class SalesChange(BaseModel):
+    """Cash sales change by `percent` from `startDate` (e.g. -20 for a slow season)."""
+
+    type: Literal["sales_change"]
+    label: str = "Sales change"
+    percent: float = Field(ge=-100, le=500)
+    startDate: date | None = None
+
+
+class RecurringCost(BaseModel):
+    """A new or increased monthly cost (positive = money out), e.g. a rent increase."""
+
+    type: Literal["recurring_cost"]
+    label: str = "Monthly cost"
+    monthlyAmount: Money
+    dayOfMonth: int = Field(default=1, ge=1, le=31)
+    startDate: date
+    endDate: date | None = None
+
+
+class NewHire(BaseModel):
+    """A new employee: gross salary plus employer EPF 12% and ETF 3%, paid monthly."""
+
+    type: Literal["new_hire"]
+    label: str = "New employee"
+    monthlySalary: Money
+    dayOfMonth: int = Field(default=25, ge=1, le=31)
+    startDate: date
+
+
+class OneOff(BaseModel):
+    """A single payment (negative) or receipt (positive), e.g. a stock purchase or a loan."""
+
+    type: Literal["one_off"]
+    label: str = "One-off"
+    amount: Money
+    date: date
+
+
+class CollectionDelay(BaseModel):
+    """Customers pay `days` later (or earlier, if negative) than expected."""
+
+    type: Literal["collection_delay"]
+    label: str = "Customers pay later"
+    days: int = Field(ge=-60, le=180)
+
+
+Adjustment = SalesChange | RecurringCost | NewHire | OneOff | CollectionDelay
+
+
+class ScenarioRequest(BaseModel):
+    base: ForecastRequest
+    #: Daily cash sales, needed for sales_change.
+    salesHistory: list[DailyNet] = []
+    adjustments: list[Adjustment] = Field(default_factory=list, max_length=20)
+    #: The stored baseline for exactly this `base` (same input hash), so it is not recomputed.
+    baseline: ForecastResponse | None = None
+
+
+class AdjustmentEffect(BaseModel):
+    index: int
+    label: str
+    total: Money
+    description: str
+
+
+class ScenarioImpact(BaseModel):
+    days: int
+    baselineP50: Money
+    scenarioP50: Money
+    difference: Money
+
+
+class ScenarioResponse(BaseModel):
+    baseline: ForecastResponse
+    daily: list[ForecastDay]
+    horizons: list[HorizonSummary]
+    lowest: ForecastDay
+    alerts: list[ForecastAlert]
+    impact: list[ScenarioImpact]
+    effects: list[AdjustmentEffect]
+    notes: list[str]

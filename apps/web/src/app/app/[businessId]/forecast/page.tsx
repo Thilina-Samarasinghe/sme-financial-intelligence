@@ -13,6 +13,8 @@ const MODEL_NAMES: Record<string, string> = {
   weekday_average: 'same-weekday average',
   holt_winters: 'Holt-Winters (weekly seasonality)',
   naive_mean: 'recent daily average',
+  sarima: 'seasonal ARIMA (weekly)',
+  calendar_gbm: 'calendar gradient boosting (paydays, month ends, holidays)',
 };
 
 const BASIS: Record<string, string> = {
