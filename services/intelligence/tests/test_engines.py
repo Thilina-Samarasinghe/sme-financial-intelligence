@@ -330,3 +330,45 @@ def test_holidays_are_not_sales_drops() -> None:
         )
     )
     assert res.flags == []  # e.g. a Poya day passed in by the API
+
+
+def test_a_young_regular_category_is_compared_with_its_own_history() -> None:
+    base = [
+        Txn(
+            id=f"s{i}",
+            date=date(2026, 1, 1) + timedelta(days=3 * i),
+            category="5010",
+            categoryName="Stock",
+            counterparty="S",
+            amount=f"{30000 + 37 * i}",
+            direction="OUT",
+        )
+        for i in range(60)
+    ]
+    bills = [
+        Txn(
+            id=f"e{m}",
+            date=date(2026, 1 + m, 10),
+            category="6200",
+            categoryName="Electricity",
+            counterparty="CEB",
+            amount="46000",
+            direction="OUT",
+        )
+        for m in range(4)
+    ]
+    spike = Txn(
+        id="spike",
+        date=date(2026, 5, 10),
+        category="6200",
+        categoryName="Electricity",
+        counterparty="CEB",
+        amount="170000",
+        direction="OUT",
+    )
+    res = detect(
+        AnomalyRequest(asOf=date(2026, 5, 31), windowStart=date(2026, 5, 1), transactions=[*base, *bills, spike])
+    )
+    flag = next(f for f in res.flags if f.id == "spike")
+    assert flag.kind == "AMOUNT_OUTLIER"
+    assert flag.reason == "3.7x your usual Electricity payment (typical LKR 46,000, from 4 earlier payments)."

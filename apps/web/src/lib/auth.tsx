@@ -25,6 +25,9 @@ interface AuthState {
   me: Me | null;
   login: (email: string, password: string) => Promise<void>;
   register: (fullName: string, email: string, password: string) => Promise<void>;
+  /** Starts a private demo sandbox; resolves to its business ID. */
+  startDemo: () => Promise<string>;
+  isDemo: boolean;
   logout: () => Promise<void>;
   reload: () => Promise<void>;
 }
@@ -69,6 +72,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setAccessToken(r.accessToken);
         await loadMe();
       },
+      startDemo: async () => {
+        const r = await api<{ accessToken: string; businessId: string }>('/auth/demo', {
+          method: 'POST',
+        });
+        setAccessToken(r.accessToken);
+        await loadMe();
+        return r.businessId;
+      },
+      isDemo: Boolean(me?.email.endsWith('@demo.finsight.invalid')),
       logout: async () => {
         await api('/auth/logout', { method: 'POST' }).catch(() => undefined);
         setAccessToken(null);

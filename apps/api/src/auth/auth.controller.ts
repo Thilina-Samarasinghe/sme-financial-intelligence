@@ -73,19 +73,7 @@ export class AuthController {
   }
 
   private respond(res: Response, result: AuthResult) {
-    res.cookie(REFRESH_COOKIE, result.refreshToken, {
-      httpOnly: true,
-      secure: this.env.NODE_ENV === 'production',
-      sameSite: 'strict',
-      path: REFRESH_COOKIE_PATH,
-      expires: result.refreshExpiresAt,
-    });
-    return {
-      user: result.user,
-      accessToken: result.accessToken,
-      tokenType: 'Bearer',
-      expiresIn: result.expiresIn,
-    };
+    return sendSession(res, result, this.env);
   }
 
   private clearCookie(res: Response): void {
@@ -99,3 +87,22 @@ const refreshCookie = (req: AppRequest): string | undefined => {
   const value: unknown = req.cookies?.[REFRESH_COOKIE];
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 };
+
+/** Sets the httpOnly refresh cookie and returns the access token body. Shared with the demo login. */
+export function sendSession(res: Response, result: AuthResult, env: Env) {
+  res.cookie(REFRESH_COOKIE, result.refreshToken, {
+    httpOnly: true,
+    secure: env.NODE_ENV === 'production',
+    sameSite: 'strict',
+    path: REFRESH_COOKIE_PATH,
+    expires: result.refreshExpiresAt,
+  });
+  return {
+    user: result.user,
+    accessToken: result.accessToken,
+    tokenType: 'Bearer',
+    expiresIn: result.expiresIn,
+  };
+}
+
+export const clientMeta = meta;

@@ -94,7 +94,12 @@ export class ReportEmailService {
   /** Sends the monthly report to every opted-in owner/accountant. Safe to run repeatedly. */
   async sendMonthly(businessId: string, month: string) {
     const recipients = await this.prisma.businessMember.findMany({
-      where: { businessId, reportEmails: true, role: { in: ['OWNER', 'ACCOUNTANT'] } },
+      where: {
+        businessId,
+        reportEmails: true,
+        role: { in: ['OWNER', 'ACCOUNTANT'] },
+        business: { isDemo: false },
+      },
       include: { user: { select: { id: true, email: true, fullName: true } } },
     });
     const done = new Set(

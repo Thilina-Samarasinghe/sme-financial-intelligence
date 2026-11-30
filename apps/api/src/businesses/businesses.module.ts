@@ -7,6 +7,6 @@ import { MembersService } from './members.service';
 @Module({
   controllers: [BusinessesController, MembersController],
   providers: [BusinessesService, MembersService, BusinessAccessGuard],
-  exports: [BusinessAccessGuard],
+  exports: [BusinessAccessGuard, BusinessesService],
 })
 export class BusinessesModule {}

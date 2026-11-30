@@ -92,6 +92,8 @@ model Business {
   timezone             String       @default("Asia/Colombo")
   registrationNo       String?      @map("registration_no")
   vatNo                String?      @map("vat_no")
+  /// A visitor sandbox created by "Try the demo" (DEMO_ENABLED); never sent emails.
+  isDemo               Boolean      @default(false) @map("is_demo")
   createdAt            DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt            DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
 

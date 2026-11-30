@@ -4,6 +4,7 @@ import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AccountsModule } from './accounts/accounts.module';
 import { AttachmentsModule } from './attachments/attachments.module';
 import { IngestionModule } from './ingestion/ingestion.module';
+import { DemoModule } from './demo/demo.module';
 import { EmailModule } from './email/email.module';
 import { IntelligenceModule } from './intelligence/intelligence.module';
 import { JobsModule } from './jobs/jobs.module';
@@ -56,6 +57,7 @@ import { ContactsModule } from './contacts/contacts.module';
     JobsModule,
     IntelligenceModule,
     EmailModule,
+    DemoModule,
   ],
   controllers: [HealthController],
   providers: [

@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import type { LoginInput, RegisterInput } from '@finsight/shared';
 import { Prisma } from '@prisma/client';
@@ -53,6 +54,32 @@ export class AuthService {
       }
       throw e;
     }
+  }
+
+  /**
+   * A throwaway demo visitor (Phase 8): a random email on a reserved domain and a random
+   * password nobody knows, so the account is reachable only through the session issued here.
+   */
+  async demoVisitor(meta: ClientMeta): Promise<AuthResult> {
+    const id = randomBytes(6).toString('hex');
+    const passwordHash = await this.passwords.hash(randomBytes(24).toString('base64url'));
+    return this.prisma.$transaction(async (tx) => {
+      const user = await tx.user.create({
+        data: {
+          email: `visitor-${id}@demo.finsight.invalid`,
+          passwordHash,
+          fullName: 'Demo visitor',
+        },
+      });
+      await this.audit.record(tx, {
+        actorId: user.id,
+        action: 'user.demo_started',
+        entityType: 'user',
+        entityId: user.id,
+        ip: meta.ip,
+      });
+      return this.issue(tx, user, meta);
+    });
   }
 
   async login(input: LoginInput, meta: ClientMeta): Promise<AuthResult> {

@@ -1,0 +1,82 @@
+# Production stack for one server (docs/DEPLOYMENT.md):
+#   cp infrastructure/.env.production.example infrastructure/.env.production   # then edit it
+#   docker compose -f infrastructure/docker-compose.prod.yml --env-file infrastructure/.env.production up -d --build
+#
+# Only Caddy is published (80/443, automatic HTTPS). Postgres, the API and the
+# intelligence service live on the internal network. Web and API share one origin:
+#   https://DOMAIN/        -> web
+#   https://DOMAIN/api/*   -> api   (refresh cookie: SameSite=Strict, path /api/v1/auth)
+name: finsight-prod
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: finsight
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: finsight
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U finsight']
+      interval: 5s
+      retries: 20
+
+  intelligence:
+    build: { context: .., dockerfile: infrastructure/docker/intelligence.Dockerfile }
+    restart: unless-stopped
+    environment:
+      INTEL_ENVIRONMENT: production
+      INTEL_SERVICE_TOKEN: ${INTEL_SERVICE_TOKEN:?set INTEL_SERVICE_TOKEN}
+
+  api:
+    build: { context: .., dockerfile: infrastructure/docker/api.Dockerfile }
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+      intelligence: { condition: service_started }
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://finsight:${POSTGRES_PASSWORD}@postgres:5432/finsight?schema=public
+      API_PORT: '4000'
+      WEB_ORIGIN: https://${DOMAIN:?set DOMAIN}
+      TRUST_PROXY: uniquelocal
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?set JWT_ACCESS_SECRET}
+      INTELLIGENCE_URL: http://intelligence:8000
+      INTELLIGENCE_SERVICE_TOKEN: ${INTEL_SERVICE_TOKEN}
+      JOBS_ENABLED: 'true'
+      DEMO_ENABLED: ${DEMO_ENABLED:-false}
+      DOCS_ENABLED: ${DOCS_ENABLED:-false}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-300}
+      SMTP_URL: ${SMTP_URL:-}
+      EMAIL_FROM: ${EMAIL_FROM:-FinSight SME <reports@finsight.local>}
+      STORAGE_DIR: /repo/apps/api/storage
+    volumes: [storage:/repo/apps/api/storage]
+
+  web:
+    build:
+      context: ..
+      dockerfile: infrastructure/docker/web.Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: https://${DOMAIN}
+        NEXT_PUBLIC_DEMO_ENABLED: ${DEMO_ENABLED:-false}
+    restart: unless-stopped
+    depends_on: [api]
+
+  caddy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    depends_on: [web, api]
+    ports: ['80:80', '443:443', '443:443/udp']
+    environment:
+      DOMAIN: ${DOMAIN}
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  pgdata:
+  storage:
+  caddy_data:
+  caddy_config:

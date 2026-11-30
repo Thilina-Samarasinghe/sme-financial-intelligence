@@ -29,7 +29,7 @@ const NAV = [
 function Shell({ children }: { children: ReactNode }) {
   const { businessId } = useParams<{ businessId: string }>();
   const pathname = usePathname();
-  const { me, logout } = useAuth();
+  const { me, logout, isDemo } = useAuth();
   const { data: business, error } = useLoad(
     () => api<BusinessInfo>(`/businesses/${businessId}`),
     [businessId],
@@ -83,6 +83,13 @@ function Shell({ children }: { children: ReactNode }) {
         </div>
       </aside>
       <main className="flex-1 px-4 py-6 sm:px-6 lg:px-8">
+        {isDemo && (
+          <p className="mb-4 rounded-lg border border-line bg-surface px-3 py-2 text-xs text-ink-2">
+            <strong className="text-ink">Demo sandbox.</strong> This cafe and its six months of
+            history are yours alone: change anything. Forecasts and alerts are prepared in the
+            background and appear within a minute.
+          </p>
+        )}
         <ErrorNote error={error} />
         {business && (
           <BusinessContext.Provider value={business}>{children}</BusinessContext.Provider>

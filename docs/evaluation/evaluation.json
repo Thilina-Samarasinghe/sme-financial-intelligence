@@ -10,7 +10,7 @@
         "coverage80": 0.722,
         "coverage80DailyResidual": 0.875,
         "version": "v2",
-        "secondsPerBacktest": 4.04,
+        "secondsPerBacktest": 3.53,
         "beatsBestV1": 6
       },
       "sarima": {
@@ -19,7 +19,7 @@
         "coverage80": 0.806,
         "coverage80DailyResidual": 1.0,
         "version": "v2",
-        "secondsPerBacktest": 11.19,
+        "secondsPerBacktest": 7.69,
         "beatsBestV1": 6
       },
       "weekday_average": {
@@ -28,7 +28,7 @@
         "coverage80": 0.792,
         "coverage80DailyResidual": 1.0,
         "version": "v1",
-        "secondsPerBacktest": 0.1,
+        "secondsPerBacktest": 0.08,
         "beatsBestV1": null
       },
       "naive_mean": {
@@ -37,7 +37,7 @@
         "coverage80": 0.792,
         "coverage80DailyResidual": 1.0,
         "version": "v1",
-        "secondsPerBacktest": 0.06,
+        "secondsPerBacktest": 0.05,
         "beatsBestV1": null
       },
       "holt_winters": {
@@ -46,7 +46,7 @@
         "coverage80": 0.736,
         "coverage80DailyResidual": 0.931,
         "version": "v1",
-        "secondsPerBacktest": 0.85,
+        "secondsPerBacktest": 0.65,
         "beatsBestV1": null
       }
     },
@@ -168,8 +168,8 @@
   "anomalies": {
     "planted": 64,
     "flags": 101,
-    "precision": 0.594,
-    "recall": 0.938,
+    "precision": 0.604,
+    "recall": 0.953,
     "byLabel": {
       "duplicate_payment": {
         "planted": 17,
@@ -188,12 +188,12 @@
       },
       "utility_spike": {
         "planted": 13,
-        "found": 11,
-        "recall": 0.846
+        "found": 12,
+        "recall": 0.923
       }
     },
     "unlabelledFlagsByKind": {
-      "LARGE_ONE_OFF": 7,
+      "LARGE_ONE_OFF": 6,
       "AMOUNT_OUTLIER": 34
     },
     "paymentsComparison": {

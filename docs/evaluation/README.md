@@ -10,11 +10,11 @@ Rolling-origin backtest: 12 origins, 14 days apart, each predicting the next 30 
 
 | Model                           | Mean abs. error (30-day total) | Skill vs naive | 80% range held | (with daily-residual bands) | Backtest time |
 | ------------------------------- | -----------------------------: | -------------: | -------------: | --------------------------: | ------------: |
-| SARIMA (1,0,1)(1,0,1)7 (v2)     |                    LKR 116,196 |         +51.4% |          80.6% |                      100.0% |       11.19 s |
-| Calendar gradient boosting (v2) |                    LKR 129,560 |         +45.8% |          72.2% |                       87.5% |        4.04 s |
-| Same-weekday average            |                    LKR 188,104 |         +21.3% |          79.2% |                      100.0% |         0.1 s |
-| Naive 28-day mean (baseline)    |                    LKR 238,963 |          +0.0% |          79.2% |                      100.0% |        0.06 s |
-| Holt-Winters (damped, weekly)   |                    LKR 333,303 |         -39.5% |          73.6% |                       93.1% |        0.85 s |
+| SARIMA (1,0,1)(1,0,1)7 (v2)     |                    LKR 116,196 |         +51.4% |          80.6% |                      100.0% |        7.69 s |
+| Calendar gradient boosting (v2) |                    LKR 129,560 |         +45.8% |          72.2% |                       87.5% |        3.53 s |
+| Same-weekday average            |                    LKR 188,104 |         +21.3% |          79.2% |                      100.0% |        0.08 s |
+| Naive 28-day mean (baseline)    |                    LKR 238,963 |          +0.0% |          79.2% |                      100.0% |        0.05 s |
+| Holt-Winters (damped, weekly)   |                    LKR 333,303 |         -39.5% |          73.6% |                       93.1% |        0.65 s |
 
 - The model picked automatically by the backtest beats the naive baseline by **53.5%** on average (picked: SARIMA (1,0,1)(1,0,1)7 (v2) x4, Calendar gradient boosting (v2) x2).
 - For scale: the typical absolute 30-day net cash movement is LKR 854,831.
@@ -37,16 +37,16 @@ Rolling-origin backtest: 12 origins, 14 days apart, each predicting the next 30 
 
 64 planted anomalies after a 60-day warm-up. A flag counts as correct when it points at a planted item with a matching kind.
 
-- **Precision 59.4%** (101 flags), **recall 93.8%**.
+- **Precision 60.4%** (101 flags), **recall 95.3%**.
 
 | Planted           | Count | Found | Recall |
 | ----------------- | ----: | ----: | -----: |
 | duplicate_payment |    17 |    17 | 100.0% |
 | large_one_off     |    10 |     8 |  80.0% |
 | sales_drop        |    24 |    24 | 100.0% |
-| utility_spike     |    13 |    11 |  84.6% |
+| utility_spike     |    13 |    12 |  92.3% |
 
-Flags on items that were not planted: AMOUNT_OUTLIER x34, LARGE_ONE_OFF x7. They are real but unplanted oddities in the generated data: mostly big restocking purchases after busy periods (the generator buys stock in proportion to sales since the last purchase, so these are 4-7x a typical purchase). Flagging them for a one-click review ("Not a problem" in the alert inbox) is the intended trade-off: recall matters more than precision for money leaving the business.
+Flags on items that were not planted: AMOUNT_OUTLIER x34, LARGE_ONE_OFF x6. They are real but unplanted oddities in the generated data: mostly big restocking purchases after busy periods (the generator buys stock in proportion to sales since the last purchase, so these are 4-7x a typical purchase). Flagging them for a one-click review ("Not a problem" in the alert inbox) is the intended trade-off: recall matters more than precision for money leaving the business.
 
 **v1 rules vs Isolation Forest (v2)** on the 40 planted payment anomalies, with Isolation Forest allowed exactly as many flags per business as the rules raised:
 

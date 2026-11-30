@@ -8,7 +8,7 @@ import type { Env } from './config/env';
 /** Shared by main.ts and the e2e tests, so tests exercise the real HTTP setup. */
 export function configureApp(app: INestApplication, env: Env): void {
   const express = app as NestExpressApplication;
-  express.set('trust proxy', 'loopback');
+  express.set('trust proxy', env.TRUST_PROXY);
   app.use(helmet());
   app.use(cookieParser());
   app.enableCors({ origin: env.WEB_ORIGIN, credentials: true });

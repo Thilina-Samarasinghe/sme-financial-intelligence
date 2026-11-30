@@ -83,18 +83,35 @@ def detect(req: AnomalyRequest) -> AnomalyResponse:
                 # Not an established payment: a new monthly bill (rent, payroll) repeats a similar amount.
                 and (len(prior) <= 1 or x > 3 * statistics.median(prior))
             ):
-                flags.append(
-                    AnomalyFlag(
-                        id=t.id,
-                        kind="LARGE_ONE_OFF",
-                        date=t.date,
-                        severity="warning",
-                        score=round(x / overall_median, 2),
-                        amount=t.amount,
-                        category=cat,
-                        reason=f"{x / overall_median:.0f}x your typical payment ({_fmt(x)} vs {_fmt(overall_median)}), in a rarely used category ({t.categoryName}).",
+                if len(prior) >= 2:
+                    # A young but regular category (e.g. a monthly bill with a few months of history):
+                    # compare with its own earlier payments, not with "a rarely used category".
+                    med = statistics.median(prior)
+                    flags.append(
+                        AnomalyFlag(
+                            id=t.id,
+                            kind="AMOUNT_OUTLIER",
+                            date=t.date,
+                            severity="warning",
+                            score=round(x / med, 2),
+                            amount=t.amount,
+                            category=cat,
+                            reason=f"{x / med:.1f}x your usual {t.categoryName} payment (typical {_fmt(med)}, from {len(prior)} earlier payments).",
+                        )
                     )
-                )
+                else:
+                    flags.append(
+                        AnomalyFlag(
+                            id=t.id,
+                            kind="LARGE_ONE_OFF",
+                            date=t.date,
+                            severity="warning",
+                            score=round(x / overall_median, 2),
+                            amount=t.amount,
+                            category=cat,
+                            reason=f"{x / overall_median:.0f}x your typical payment ({_fmt(x)} vs {_fmt(overall_median)}), in a rarely used category ({t.categoryName}).",
+                        )
+                    )
 
     # Duplicates: an identical payment shortly after another one.
     for txns in by_cat.values():

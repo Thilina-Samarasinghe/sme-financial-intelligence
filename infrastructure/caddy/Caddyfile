@@ -1,0 +1,25 @@
+# One origin for web and API; Caddy obtains and renews the TLS certificate for {$DOMAIN}.
+{$DOMAIN} {
+	encode zstd gzip
+
+	handle /api/* {
+		reverse_proxy api:4000
+	}
+	handle /health/* {
+		reverse_proxy api:4000
+	}
+	# Swagger is served only when the API runs with DOCS_ENABLED=true.
+	handle /docs* {
+		reverse_proxy api:4000
+	}
+	handle {
+		reverse_proxy web:3000
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+}

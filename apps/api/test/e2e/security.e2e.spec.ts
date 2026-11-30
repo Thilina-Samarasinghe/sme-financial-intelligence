@@ -129,6 +129,7 @@ describe('security (e2e)', () => {
       expect(pub).toEqual([
         'GET /health/live',
         'GET /health/ready',
+        'POST /auth/demo',
         'POST /auth/login',
         'POST /auth/logout',
         'POST /auth/refresh',

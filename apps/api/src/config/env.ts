@@ -26,6 +26,16 @@ const envSchema = z.object({
   /** SMTP connection for outgoing email. Unset: emails are written to STORAGE_DIR/outbox as .eml files. */
   SMTP_URL: z.url().optional(),
   EMAIL_FROM: z.string().min(3).default('FinSight SME <reports@finsight.local>'),
+  /**
+   * Which proxies to trust for the client IP (Express `trust proxy`). Behind the production reverse
+   * proxy in another container use `uniquelocal`, or every visitor shares the proxy's IP and its rate limit.
+   */
+  TRUST_PROXY: z.string().min(1).default('loopback'),
+  /** Public "Try the demo" button: POST /auth/demo creates a visitor with a seeded sandbox business. */
+  DEMO_ENABLED: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
   /** Per-IP rate limiting (on by default; the e2e helper turns it off except in the rate-limit tests). */
   RATE_LIMIT_ENABLED: z
     .enum(['true', 'false'])

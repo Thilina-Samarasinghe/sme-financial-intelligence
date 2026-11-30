@@ -21,6 +21,6 @@ import { ScenariosService } from './scenarios.service';
     IntelligenceJobs,
     ScenariosService,
   ],
-  exports: [IntelligenceClient, IntelligenceService],
+  exports: [IntelligenceClient, IntelligenceService, IntelligenceJobs],
 })
 export class IntelligenceModule {}

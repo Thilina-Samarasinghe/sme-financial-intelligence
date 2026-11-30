@@ -1,0 +1,22 @@
+# Keep Docker build contexts small and free of secrets
+**/node_modules
+**/.next
+**/dist
+**/.turbo
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/.pglite
+**/storage
+**/.test-storage
+**/.e2e-storage
+**/test-results
+**/playwright-report
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.production.example
+datasets/synthetic/out
+.git

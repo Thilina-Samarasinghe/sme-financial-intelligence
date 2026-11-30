@@ -21,7 +21,7 @@
 | 5. Intelligence v1 ✅       | 8–9   | Postgres job queue (ADR 0008), FastAPI contract, hybrid forecast + backtest, statistical anomalies, ML classifier with feedback, health score                   | Forecast with intervals, alert inbox, evaluation report in `docs/`                                   |
 | 6. Simulator + v2 models ✅ | 10    | Scenario builder/comparison; SARIMA/XGBoost and Isolation Forest compared against v1                                                                            | Honest v1-vs-v2 metrics                                                                              |
 | 7. Hardening ✅             | 11    | RBAC/tenant tests that try to break access, rate limiting, Swagger, scheduled report emails                                                                     | Playwright golden path passes in CI                                                                  |
-| 8. Ship                     | 12    | Production compose, deploy, demo login + seeded data, README, screenshots, video                                                                                | A stranger can try it in 30 seconds                                                                  |
+| 8. Ship ✅                  | 12    | Production compose, deploy, demo login + seeded data, README, screenshots, video                                                                                | A stranger can try it in 30 seconds                                                                  |
 
 **Cut first if behind:** Postgres RLS, LLM summaries, v2 models, email reminders.
 **Never cut:** ledger integrity, tenant isolation, tests.
