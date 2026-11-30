@@ -23,6 +23,19 @@ const envSchema = z.object({
     .enum(['true', 'false'])
     .transform((v) => v === 'true')
     .optional(),
+  /** SMTP connection for outgoing email. Unset: emails are written to STORAGE_DIR/outbox as .eml files. */
+  SMTP_URL: z.url().optional(),
+  EMAIL_FROM: z.string().min(3).default('FinSight SME <reports@finsight.local>'),
+  /** Per-IP rate limiting (on by default; the e2e helper turns it off except in the rate-limit tests). */
+  RATE_LIMIT_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+  /** Serve Swagger UI at /docs and the OpenAPI JSON at /docs-json (default: on, except in production). */
+  DOCS_ENABLED: z
+    .enum(['true', 'false'])
+    .transform((v) => v === 'true')
+    .optional(),
   JOBS_POLL_MS: z.coerce.number().int().min(250).default(2000),
 });
 

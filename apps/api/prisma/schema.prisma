@@ -58,8 +58,9 @@ model User {
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  memberships BusinessMember[]
-  sessions    Session[]
+  memberships     BusinessMember[]
+  sessions        Session[]
+  emailDeliveries EmailDelivery[]
 
   @@map("users")
 }
@@ -122,16 +123,19 @@ model Business {
   alerts               Alert[]
   healthScores         HealthScore[]
   scenarios            Scenario[]
+  emailDeliveries      EmailDelivery[]
 
   @@map("businesses")
 }
 
 model BusinessMember {
-  id         String   @id @default(uuid()) @db.Uuid
-  businessId String   @map("business_id") @db.Uuid
-  userId     String   @map("user_id") @db.Uuid
-  role       Role
-  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  id           String   @id @default(uuid()) @db.Uuid
+  businessId   String   @map("business_id") @db.Uuid
+  userId       String   @map("user_id") @db.Uuid
+  role         Role
+  /// Receives the monthly report email (owners and accountants; members can opt out).
+  reportEmails Boolean  @default(true) @map("report_emails")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
   user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -977,4 +981,33 @@ model Scenario {
   @@unique([businessId, name])
   @@index([businessId, updatedAt])
   @@map("scenarios")
+}
+
+enum EmailStatus {
+  SENT
+  FAILED
+}
+
+/// One row per email sent (or attempted). The unique key makes scheduled emails idempotent.
+model EmailDelivery {
+  id         String      @id @default(uuid()) @db.Uuid
+  businessId String      @map("business_id") @db.Uuid
+  userId     String      @map("user_id") @db.Uuid
+  /// "monthly_report" | "test_report"
+  kind       String
+  /// e.g. "2026-11" for the November report; a timestamp for test sends.
+  period     String
+  to         String
+  subject    String
+  status     EmailStatus
+  messageId  String?     @map("message_id")
+  error      String?
+  createdAt  DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, kind, period, userId])
+  @@index([businessId, createdAt])
+  @@map("email_deliveries")
 }

@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { AppError } from '../common/app-error';
+import { ReportEmailService } from '../email/report-email.service';
 import { todayIn } from '../common/format';
 import { JobsService } from '../jobs/jobs.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -28,10 +29,15 @@ export class IntelligenceJobs implements OnModuleInit {
     private readonly prisma: PrismaService,
     private readonly intelligence: IntelligenceService,
     private readonly recurring: RecurringService,
+    private readonly reportEmails: ReportEmailService,
   ) {}
 
   onModuleInit(): void {
     this.jobs.register('nightly', () => this.nightly());
+    this.jobs.register('monthly_report', async (j) => {
+      const { month } = j.payload as { month: string };
+      return this.reportEmails.sendMonthly(j.businessId!, month);
+    });
     this.jobs.register('recurring_run', async (j) => {
       const ctx = await this.ctxFor(j.businessId!);
       const r = await this.recurring.runDue({ ...ctx, ip: undefined });
@@ -72,7 +78,21 @@ export class IntelligenceJobs implements OnModuleInit {
       where: { journalEntries: { some: { status: 'POSTED' } } },
       select: { id: true, timezone: true },
     });
-    for (const b of businesses) await this.enqueueAll(b.id, `nightly:${todayIn(b.timezone)}`);
+    for (const b of businesses) {
+      const today = todayIn(b.timezone);
+      await this.enqueueAll(b.id, `nightly:${today}`);
+      // Monthly report on the 1st-3rd (a missed night still sends it; deliveries are idempotent),
+      // after the business jobs so it includes today's forecast and alerts.
+      if (Number(today.slice(8, 10)) <= 3) {
+        const month = ReportEmailService.reportMonth(b.timezone, today);
+        await this.jobs.enqueue(
+          'monthly_report',
+          b.id,
+          { month },
+          { dedupeKey: `report:${month}:${today}`, runAt: new Date(Date.now() + 60_000) },
+        );
+      }
+    }
     this.logger.log(`Nightly run queued for ${businesses.length} businesses`);
     return { businesses: businesses.length };
   }

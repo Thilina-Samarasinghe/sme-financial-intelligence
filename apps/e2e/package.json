@@ -1,0 +1,14 @@
+{
+  "name": "@finsight/e2e",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Browser end-to-end tests (Playwright): the golden path through the real web app, API and database.",
+  "scripts": {
+    "e2e": "playwright test",
+    "e2e:report": "playwright show-report"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@types/node": "^20.19.43"
+  }
+}

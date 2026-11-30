@@ -4,6 +4,7 @@ import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AccountsModule } from './accounts/accounts.module';
 import { AttachmentsModule } from './attachments/attachments.module';
 import { IngestionModule } from './ingestion/ingestion.module';
+import { EmailModule } from './email/email.module';
 import { IntelligenceModule } from './intelligence/intelligence.module';
 import { JobsModule } from './jobs/jobs.module';
 import { RecurringModule } from './recurring/recurring.module';
@@ -34,7 +35,8 @@ import { ContactsModule } from './contacts/contacts.module';
       inject: [ENV],
       useFactory: (env: Env) => ({
         throttlers: [{ name: 'default', ttl: 60_000, limit: env.RATE_LIMIT_PER_MINUTE }],
-        skipIf: () => env.NODE_ENV === 'test',
+        // Explicit switch, so the limiter itself can be tested (test/e2e/security.e2e.spec.ts).
+        skipIf: () => !env.RATE_LIMIT_ENABLED,
       }),
     }),
     AuditModule,
@@ -53,6 +55,7 @@ import { ContactsModule } from './contacts/contacts.module';
     AttachmentsModule,
     JobsModule,
     IntelligenceModule,
+    EmailModule,
   ],
   controllers: [HealthController],
   providers: [

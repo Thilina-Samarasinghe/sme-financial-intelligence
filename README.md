@@ -98,7 +98,9 @@ added later without a schema rewrite.
 - ✅ Partial payments; one payment can settle several invoices
 - ✅ PDF invoices, titled "TAX INVOICE" with the VAT number when the business is VAT-registered
 - ✅ Idempotent invoice creation, issuing and payment recording (safe to retry)
-- 🗓️ Payment reminders by email (Phase 7) · overpayments and credit notes (later)
+- ✅ Web pages for invoices: list with status filters, new invoice (inline customer, VAT preview with the API's maths), issue, record payment, PDF, void
+- ✅ Monthly report email to owners and accountants (opt-out per member, sample on demand)
+- 🗓️ Payment reminders to customers · overpayments and credit notes (later)
 
 ### 03 · Income and Expense Management ✅
 
@@ -707,6 +709,20 @@ by the API guard. The web UI will use the same map.
 secrets only in git-ignored `.env` files ✅ · audit logging ✅ · rate limiting ✅ ·
 tests that try to break tenant isolation and RBAC ✅ · last-owner protection with row locking ✅
 
+**Route-discovering security suite** ✅ ([ADR 0010](docs/adr/0010-hardening-email-and-e2e.md)):
+`test/e2e/security.e2e.spec.ts` reads every route from the application itself, so a route added
+later is covered without anyone writing a test for it:
+
+- no business route lacks a permission, and only health and auth routes are public;
+- every non-public route answers 401 without a token;
+- an outsider gets 404 on every business route;
+- every role gets 403 exactly where the permission table says so (over 200 checks).
+
+It also covers forged and expired tokens (`alg=none`, wrong secret, swapped payload), IDs from
+another business, mass assignment, self-promotion, security headers, CORS, error hygiene, and
+OpenAPI coverage of every route. Rate limits are proven by tests: 10 logins a minute with
+`Retry-After`, plus the global per-IP limit.
+
 ## 11. Project structure
 
 ```
@@ -838,16 +854,17 @@ Option A is the default `DATABASE_URL` in `apps/api/.env.example`.
 FinSight's ports were chosen to run **alongside other local projects**, avoiding the common
 defaults 3000, 5433, 6379 and 8080. Check them any time with `pnpm ports:check`.
 
-| Port        | Service                     | Notes                                                             |
-| ----------- | --------------------------- | ----------------------------------------------------------------- |
-| 3100        | Web (Next.js)               | `apps/web/package.json`                                           |
-| 4000        | API (NestJS)                | `API_PORT`                                                        |
-| 8000        | Intelligence (FastAPI)      | `INTELLIGENCE_URL`                                                |
-| 5432        | PostgreSQL, native          | Shared server; FinSight uses its own `finsight` database and role |
-| 5442        | PostgreSQL, Docker          | Host port in `infrastructure/docker-compose.yml`                  |
-| 5444        | PostgreSQL, PGlite fallback | `db:pglite` script                                                |
-| 6380        | Redis, Docker (optional)    | Not used since ADR 0008                                           |
-| 1025 / 8025 | Mailpit SMTP / UI           | Docker                                                            |
+| Port               | Service                                        | Notes                                                             |
+| ------------------ | ---------------------------------------------- | ----------------------------------------------------------------- |
+| 3100               | Web (Next.js)                                  | `apps/web/package.json`                                           |
+| 4000               | API (NestJS)                                   | `API_PORT`                                                        |
+| 8000               | Intelligence (FastAPI)                         | `INTELLIGENCE_URL`                                                |
+| 5432               | PostgreSQL, native                             | Shared server; FinSight uses its own `finsight` database and role |
+| 5442               | PostgreSQL, Docker                             | Host port in `infrastructure/docker-compose.yml`                  |
+| 5444               | PostgreSQL, PGlite fallback                    | `db:pglite` script                                                |
+| 3200 / 4100 / 5446 | Playwright run only (web / API / in-memory DB) | `apps/e2e/playwright.config.ts`                                   |
+| 6380               | Redis, Docker (optional)                       | Not used since ADR 0008                                           |
+| 1025 / 8025        | Mailpit SMTP / UI                              | Docker                                                            |
 
 To change a port, update it in the file listed and in `apps/api/.env` (`WEB_ORIGIN` must match
 the web port, or the browser's CORS check fails).
@@ -903,6 +920,10 @@ Then sign in to Swagger at http://localhost:4000/docs: call `POST /api/v1/auth/l
 | `REFRESH_TOKEN_TTL_DAYS`     | Refresh session lifetime                                               | `30`                                                     |
 | `RATE_LIMIT_PER_MINUTE`      | Global per-IP request limit                                            | `300` (raise temporarily for bulk seeding)               |
 | `STORAGE_DIR`                | Where uploaded receipts are stored                                     | `storage` (relative to `apps/api`, git-ignored)          |
+| `SMTP_URL`                   | SMTP for outgoing email; unset = `.eml` files in `STORAGE_DIR/outbox`  | unset                                                    |
+| `EMAIL_FROM`                 | Sender of report emails                                                | `FinSight SME <reports@finsight.local>`                  |
+| `RATE_LIMIT_ENABLED`         | Per-IP rate limiting                                                   | `true`                                                   |
+| `DOCS_ENABLED`               | Swagger UI at `/docs`, OpenAPI JSON at `/docs-json`                    | `true` (default `false` when `NODE_ENV=production`)      |
 | `INTELLIGENCE_SERVICE_TOKEN` | Sent as `X-Service-Token`; set the same value as `INTEL_SERVICE_TOKEN` | unset in dev                                             |
 | `JOBS_ENABLED`               | Run the job worker and nightly scheduler                               | `true` (off in tests)                                    |
 
@@ -992,27 +1013,29 @@ uv cache clean
 
 Run from the repository root.
 
-| Script                                                                    | What it does                                            |
-| ------------------------------------------------------------------------- | ------------------------------------------------------- |
-| `pnpm dev`                                                                | Runs web, API and intelligence service with hot reload  |
-| `pnpm build`                                                              | Builds all packages (Turborepo, cached)                 |
-| `pnpm test`                                                               | Runs every test suite                                   |
-| `pnpm typecheck`                                                          | TypeScript and mypy checks                              |
-| `pnpm lint`                                                               | Lint checks (TypeScript, Ruff)                          |
-| `pnpm format` / `pnpm format:check`                                       | Prettier write / check                                  |
-| `pnpm db:deploy`                                                          | Applies Prisma migrations                               |
-| `pnpm db:migrate`                                                         | Creates a new migration from schema changes (dev)       |
-| `pnpm infra:wsl:up` / `infra:wsl:down` / `infra:wsl:ps`                   | Infrastructure via Docker in WSL                        |
-| `pnpm infra:up` / `infra:down` / `infra:ps`                               | Infrastructure via Docker Desktop                       |
-| `pnpm --filter @finsight/api prisma:studio`                               | Opens Prisma Studio to browse data                      |
-| `pnpm --filter @finsight/api db:pglite`                                   | Runs a PGlite dev database on port 5444 (no Docker)     |
-| `pnpm ports:check`                                                        | Shows whether FinSight's ports are free                 |
-| `uv run datasets/synthetic/generate.py --profile cafe`                    | Loads demo data through the API                         |
-| `uv run datasets/synthetic/generate.py --profile cafe --bank-statement 3` | Writes a realistic 3-month bank CSV to try the importer |
+| Script                                                                    | What it does                                                |
+| ------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| `pnpm dev`                                                                | Runs web, API and intelligence service with hot reload      |
+| `pnpm build`                                                              | Builds all packages (Turborepo, cached)                     |
+| `pnpm test`                                                               | Runs every test suite                                       |
+| `pnpm typecheck`                                                          | TypeScript and mypy checks                                  |
+| `pnpm lint`                                                               | Lint checks (TypeScript, Ruff)                              |
+| `pnpm format` / `pnpm format:check`                                       | Prettier write / check                                      |
+| `pnpm db:deploy`                                                          | Applies Prisma migrations                                   |
+| `pnpm db:migrate`                                                         | Creates a new migration from schema changes (dev)           |
+| `pnpm infra:wsl:up` / `infra:wsl:down` / `infra:wsl:ps`                   | Infrastructure via Docker in WSL                            |
+| `pnpm infra:up` / `infra:down` / `infra:ps`                               | Infrastructure via Docker Desktop                           |
+| `pnpm --filter @finsight/api prisma:studio`                               | Opens Prisma Studio to browse data                          |
+| `pnpm --filter @finsight/api db:pglite`                                   | Runs a PGlite dev database on port 5444 (no Docker)         |
+| `pnpm ports:check`                                                        | Shows whether FinSight's ports are free                     |
+| `pnpm e2e`                                                                | Playwright golden path on a fresh in-memory stack           |
+| `SHOTS=1 pnpm e2e`                                                        | Also captures screenshots of the invoice and settings pages |
+| `uv run datasets/synthetic/generate.py --profile cafe`                    | Loads demo data through the API                             |
+| `uv run datasets/synthetic/generate.py --profile cafe --bank-statement 3` | Writes a realistic 3-month bank CSV to try the importer     |
 
 ## 15. Testing and quality
 
-**264 automated tests** today: 216 API, 23 shared, 25 intelligence, plus the offline evaluation report. The web app was also checked
+**289 automated tests** today: 239 API, 23 shared, 25 intelligence and 2 Playwright browser tests, plus the offline evaluation report. The web app was also checked
 visually with headless Chrome: every page in light and dark mode, plus phone width with no
 horizontal overflow. The bank import was also run end to end through the UI: 162 generated rows,
 91% classified automatically, and two "remember" decisions handled the rest.
@@ -1033,10 +1056,12 @@ horizontal overflow. The bank import was also run end to end through the UI: 162
 | Ledger properties             | **fast-check**     | 20 random sequences of postings and reversals per run: trial balance always balances and matches an independent model to the cent                                                                                                                                                                                                                                                                                                                                                               |
 | Templates and health          | Jest               | Chart-of-accounts invariants for every business type; health endpoints (18 tests)                                                                                                                                                                                                                                                                                                                                                                                                               |
 | Intelligence e2e              | Jest + Supertest   | Forecast inputs built from the ledger without double counting, shortfall alert lifecycle, anomaly alerts deduplicated and dismissable, health metrics from statements, tenant isolation, job queue dedupe/retry/crash recovery (7 tests)                                                                                                                                                                                                                                                        |
+| Security e2e                  | Jest + Supertest   | Routes **discovered from the app**: none open, 401 without a token everywhere, 404 for outsiders on every business route, 403 for every role lacking a permission (> 200 checks); forged/expired/`alg=none` tokens; cross-business IDs; mass assignment; self-promotion; headers, CORS, error hygiene; OpenAPI covers every route; login and global rate limits (18 tests)                                                                                                                      |
+| Report emails e2e             | Jest + Supertest   | Numbers from the ledger, HTML escaping, owners/accountants only, opt-out, never twice per month, job-queue path, sample send (5 tests)                                                                                                                                                                                                                                                                                                                                                          |
 | Scenarios e2e                 | Jest + Supertest   | Simulator input (baseline, a year of cash sales, validated adjustments), stored-baseline reuse by input hash, invalid adjustments, saved scenarios with audit trail, tenant isolation (5 tests)                                                                                                                                                                                                                                                                                                 |
 | Intelligence                  | Pytest             | Models (v1 and v2), forecast bands and alerts, planted anomalies, holidays, classifier, health score maths, scenarios with hand-computed effects, Isolation Forest, service token (25 tests)                                                                                                                                                                                                                                                                                                    |
 | Models 🗓️                     | Pytest + notebooks | Backtests and metrics compared with baselines                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| Browser end-to-end 🗓️         | Playwright         | Sign up → invoice → payment → dashboard                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Browser end-to-end ✅         | Playwright         | Sign up → business → customer → VAT invoice → payment → dashboard and invoice list agree → reload keeps the session → sign out locks the app; outsider sees "Business not found" (2 tests, fresh in-memory stack)                                                                                                                                                                                                                                                                               |
 
 **No Docker needed for tests.** Jest's global setup starts PGlite (Postgres compiled to
 WebAssembly) behind a TCP socket and applies the real Prisma migrations. Every e2e test then
@@ -1046,11 +1071,12 @@ exercises HTTP → NestJS → Prisma → Postgres, triggers included.
 
 `.github/workflows/ci.yml` runs on every push and pull request:
 
-| Job                             | Steps                                                                                |
-| ------------------------------- | ------------------------------------------------------------------------------------ |
-| **TypeScript**                  | install → `prisma validate` → Prettier check → build, typecheck and test (Turborepo) |
-| **Migrations on real Postgres** | Postgres 17 service → `prisma migrate deploy` → drift check (schema vs. migrations)  |
-| **Python**                      | `uv sync --locked` → Ruff lint and format check → mypy strict → Pytest               |
+| Job                             | Steps                                                                                                       |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| **TypeScript**                  | install → `prisma validate` → Prettier check → build, typecheck and test (Turborepo)                        |
+| **Migrations on real Postgres** | Postgres 17 service → `prisma migrate deploy` → drift check (schema vs. migrations)                         |
+| **Python**                      | `uv sync --locked` → Ruff lint and format check → mypy strict → Pytest                                      |
+| **Browser golden path**         | build API + web → install Chromium → Playwright on a fresh in-memory stack; HTML report uploaded on failure |
 
 ## 17. API conventions
 
@@ -1121,6 +1147,8 @@ exercises HTTP → NestJS → Prisma → Postgres, triggers included.
 | POST                        | `/businesses/:businessId/intelligence/anomalies/scan`                | `intelligence.run`                                                       | `{ windowDays }`; new findings go to the alert inbox                         |
 | POST / GET                  | `/businesses/:businessId/intelligence/health-score` (`/latest`)      | `intelligence.run` / `intelligence.view`                                 | Stored with the metrics it used                                              |
 | POST / GET                  | `/businesses/:businessId/intelligence/refresh` · `/jobs`             | `intelligence.run` / `intelligence.view`                                 | Queues recurring, forecast, scan and health score (202)                      |
+| GET / PATCH                 | `/businesses/:businessId/me/preferences`                             | `business.view`                                                          | `{ reportEmails }`: your own monthly report email setting                    |
+| POST                        | `/businesses/:businessId/reports/email-test`                         | `reports.view`                                                           | Emails the latest monthly report to yourself                                 |
 | POST                        | `/businesses/:businessId/scenarios/run`                              | `intelligence.run`                                                       | `{ adjustments[], horizonDays, minCash }` → baseline vs scenario             |
 | GET / POST / PUT / DELETE   | `/businesses/:businessId/scenarios` (`/:id`)                         | `intelligence.view` / `intelligence.run`                                 | Saved scenarios `{ name, adjustments[] }`; names unique per business         |
 | GET / PATCH                 | `/businesses/:businessId/alerts` (`/summary`, `/:id`)                | `intelligence.view` / `intelligence.run`                                 | `{ status: OPEN\|DISMISSED\|RESOLVED, note? }`                               |
@@ -1209,7 +1237,11 @@ An unbalanced version returns:
   - [x] Scenario simulator (delta method), saved scenarios, comparison chart and itemised effects
   - [x] SARIMA and calendar gradient boosting adopted after beating v1 in 6/6 businesses
   - [x] Isolation Forest evaluated and rejected; v1-vs-v2 metrics in [docs/evaluation](docs/evaluation/README.md)
-- [ ] **Phase 7: Hardening** (week 11): tenant/RBAC tests that try to break access, rate limiting, report emails, Playwright end-to-end
+- [x] **Phase 7: Hardening** (week 11)
+  - [x] Security suite over every discovered route (401 / 404 / 403 matrix), token forgery, cross-business IDs, headers, OpenAPI coverage
+  - [x] Rate limiting proven by tests (it was silently off in tests before)
+  - [x] Monthly report emails (SMTP or file outbox), idempotent, opt-out, sample send
+  - [x] Invoice pages in the web app; Playwright golden path locally and in CI
 - [ ] **Phase 8: Ship** (week 12): production Docker images, deployment, demo login, screenshots, video
 
 **Cut first if behind:** Postgres RLS, LLM summaries, v2 models, email reminders.
@@ -1228,6 +1260,7 @@ An unbalanced version returns:
 | [0007](docs/adr/0007-bank-import-and-classification.md) | Staged bank imports, three kinds of duplicate detection, classification v1, recurring templates, attachments |
 | [0008](docs/adr/0008-intelligence-and-job-queue.md)     | Intelligence v1 engines; Postgres job queue instead of BullMQ/Redis                                          |
 | [0009](docs/adr/0009-scenarios-and-v2-models.md)        | Scenario simulator (delta method); v2 models adopted or rejected by the evaluation                           |
+| [0010](docs/adr/0010-hardening-email-and-e2e.md)        | Route-discovering security tests, testable rate limits, report emails, Playwright golden path                |
 
 ## 20. Contributing conventions
 

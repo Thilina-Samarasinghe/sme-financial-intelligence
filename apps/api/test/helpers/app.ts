@@ -29,6 +29,7 @@ export async function createTestApp(
   opts: { intelligence?: Partial<IntelligenceClient> } = {},
 ): Promise<TestApp> {
   process.env.NODE_ENV = 'test';
+  process.env.RATE_LIMIT_ENABLED ??= 'false';
   process.env.JWT_ACCESS_SECRET ??= 'test-access-secret-0123456789-abcdefghij';
   process.env.STORAGE_DIR ??= join(__dirname, '..', '..', '.test-storage');
   const env = loadEnv();

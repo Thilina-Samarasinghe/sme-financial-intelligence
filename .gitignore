@@ -30,3 +30,8 @@ datasets/synthetic/out/
 # uploaded attachments (local storage)
 apps/api/storage/
 apps/api/.test-storage/
+
+# Playwright
+apps/e2e/test-results/
+apps/e2e/playwright-report/
+apps/api/.e2e-storage/

@@ -8,6 +8,6 @@ import { StatementsService } from './statements.service';
 @Module({
   controllers: [AgingController, StatementsController],
   providers: [AgingService, StatementsService, DashboardService],
-  exports: [AgingService, StatementsService],
+  exports: [AgingService, StatementsService, DashboardService],
 })
 export class ReportsModule {}

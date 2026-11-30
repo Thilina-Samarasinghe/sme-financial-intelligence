@@ -11,6 +11,7 @@ import { BusinessContext, type BusinessInfo } from '@/lib/business';
 
 const NAV = [
   ['', 'Dashboard'],
+  ['/invoices', 'Invoices'],
   ['/forecast', 'Cash forecast'],
   ['/alerts', 'Alerts'],
   ['/health', 'Health score'],
@@ -22,6 +23,7 @@ const NAV = [
   ['/reports/payables', 'Payables'],
   ['/imports', 'Bank imports'],
   ['/recurring', 'Recurring'],
+  ['/settings', 'Settings'],
 ] as const;
 
 function Shell({ children }: { children: ReactNode }) {

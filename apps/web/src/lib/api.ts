@@ -110,3 +110,20 @@ export async function api<T>(path: string, opts: RequestOptions = {}, retried = 
   }
   return data as T;
 }
+
+/** Authenticated file download (e.g. an invoice PDF): fetches with the token, then saves via an object URL. */
+export async function apiDownload(path: string, filename: string, retried = false): Promise<void> {
+  const res = await fetch(`${BASE}${path}`, {
+    credentials: 'include',
+    headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+  });
+  if (res.status === 401 && !retried && (await refreshSession()))
+    return apiDownload(path, filename, true);
+  if (!res.ok) throw new ApiError(res.status, 'DOWNLOAD_FAILED', res.statusText);
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}

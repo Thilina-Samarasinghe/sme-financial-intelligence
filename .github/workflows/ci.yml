@@ -73,3 +73,31 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run mypy app
       - run: uv run pytest
+
+  e2e:
+    name: Browser golden path (Playwright)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build API and web (web points at the e2e API port)
+        run: pnpm turbo run build --filter=@finsight/api --filter=@finsight/web
+        env:
+          NEXT_PUBLIC_API_URL: http://localhost:4100
+      - name: Install Chromium
+        run: pnpm --filter @finsight/e2e exec playwright install --with-deps chromium
+      - name: Run golden path
+        run: pnpm e2e
+        env:
+          CI: 'true'
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: apps/e2e/playwright-report
+          retention-days: 7
